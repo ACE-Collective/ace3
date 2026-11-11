@@ -6,7 +6,7 @@ from subprocess import PIPE
 from typing import Type, override
 from pydantic import Field
 from saq.analysis.analysis import Analysis
-from saq.constants import AnalysisExecutionResult, DIRECTIVE_EXTRACT_URLS, F_FILE, R_EXTRACTED_FROM
+from saq.constants import AnalysisExecutionResult, DIRECTIVE_EXTRACT_IOCS, DIRECTIVE_EXTRACT_URLS, F_FILE, R_EXTRACTED_FROM
 from saq.environment import get_base_dir
 from saq.modules import AnalysisModule
 from saq.modules.config import AnalysisModuleConfig
@@ -445,5 +445,8 @@ class PDFTextAnalyzer(AnalysisModule):
                 # 7z tends to choke
                 file_observable.exclude_analysis(ArchiveAnalyzer)
                 file_observable.add_yara_meta("type", "document.pdf.text")
+                # ioc_extraction skips the pdf itself and reads its text
+                if _file.has_directive(DIRECTIVE_EXTRACT_IOCS):
+                    file_observable.add_directive(DIRECTIVE_EXTRACT_IOCS)
 
         return AnalysisExecutionResult.COMPLETED

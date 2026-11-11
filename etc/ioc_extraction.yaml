@@ -7,8 +7,20 @@
 #
 # 2. Use regular expressions to extract IOCs from the re-fanged text.
 #
+# It runs on file observables with the extract_iocs directive. A URL with the directive is
+# crawled by phishkit, which passes the directive on to the page it saved (dom.html). A PDF
+# is skipped, and pdftotext passes the directive on to the text it extracts from it.
+#
 # NOTE: If the file you are extracting IOCs from is HTML, the IOC extraction
-# will be performed on the visible text only (i.e. HTML tags will be stripped out).
+# will be performed on the visible text only (i.e. HTML tags will be stripped out),
+# without the page's nav, header, footer, aside and form elements.
+#
+# NOTE: Some checks can't be written as a regular expression, so the module makes them itself.
+# An ip or ipv4 (or a type that extends them) preceded by "version", "build" or "v" is a version
+# number. An fqdn found by a pattern with prose: true must end in a public suffix under a
+# registrable domain and, unless it was written defanged, be in one case after its first letter
+# (not System.Net.Http) and not end in a TLD that is more often a file extension (main.py, setup.zip).
+# The values they reject are listed with the reason in the analysis details, like ignored ones.
 #
 # NOTE: You do not need to specify a pattern for URLs. They are automatically extracted
 # using the same method that ACE uses to extract URLs using the "extract_urls" directive.
@@ -34,6 +46,7 @@ refang_patterns:
   '.':
     - '[\[\(]\s*\.\s*[\]\)]'
     - '\s+dot\s+'
+    - '(?i)[\[\(]\s*dot\s*[\]\)]'
   '@':
     - '[\[\(]\s*(?:@|at)\s*[\]\)]'
 
@@ -50,6 +63,8 @@ refang_patterns:
 #   - volatile: Whether to add as volatile (default: false)
 #   - display_type: Custom display type for the UI
 #   - ignored_patterns: List of regex patterns used to ignore extracted IOC values
+#   - prose: For an fqdn pattern, the values are written in prose rather than in fields of a log,
+#     so the checks above apply (default: false)
 #
 # If the regex contains a capture group, the first group is used as the extracted value.
 # If there are no capture groups, the entire match is used.
@@ -66,6 +81,9 @@ patterns:
   # IPv4 addresses
   - pattern: '\b(?<!\d\.)(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)(?!\.\d)\b'
     type: ip
+    ignored_patterns:
+      # "this host" and loopback addresses
+      - '^(?:0|127)\.'
 
   # IPv6 addresses
   - pattern: '(?i)(?<![:\w])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:|:(?::[0-9a-f]{1,4}){1,7}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,5}(?::[0-9a-f]{1,4}){1,2}|(?:[0-9a-f]{1,4}:){1,4}(?::[0-9a-f]{1,4}){1,3}|(?:[0-9a-f]{1,4}:){1,3}(?::[0-9a-f]{1,4}){1,4}|(?:[0-9a-f]{1,4}:){1,2}(?::[0-9a-f]{1,4}){1,5}|[0-9a-f]{1,4}:(?::[0-9a-f]{1,4}){1,6}|::)(?![:\w])'
@@ -73,6 +91,13 @@ patterns:
     ignored_patterns:
       # Exclude matches that use mixed case letters, which are likely false positives
       - '(?=.*[a-f])(?=.*[A-F])'
+      # the unspecified and loopback addresses
+      - '^::1?$'
+
+  # Domain names written on their own (the host of a URL or an email address is not matched)
+  - pattern: '(?i)(?<![\w@./-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9](?![\w@(-]|\.\w)'
+    type: fqdn
+    prose: true
 
   # MD5 hashes (32 hex characters)
   - pattern: '(?i)\b[0-9a-f]{32}\b'

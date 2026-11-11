@@ -7,6 +7,7 @@ from saq.constants import (
     ANALYSIS_MODULE_IOC_EXTRACTION,
     DIRECTIVE_EXTRACT_IOCS,
     F_FILE,
+    F_FQDN,
     F_URL,
     F_IP,
     F_EMAIL_ADDRESS,
@@ -489,3 +490,110 @@ def test_refang_creates_file_observable(test_context, datadir):
     # Verify the refanged URL was extracted (proving the refanging worked)
     assert F_URL in analysis.details["iocs"]
     assert any("example.com" in url for url in analysis.details["iocs"][F_URL])
+
+
+def _extract_with_default_config(test_context, content, file_name="article.txt"):
+    """Runs the module with etc/ioc_extraction.yaml over content and returns the analysis."""
+    root = create_root_analysis(analysis_mode='test_single')
+    root.initialize_storage()
+
+    target_path = root.create_file_path(file_name)
+    with open(target_path, "w") as fp:
+        fp.write(content)
+
+    observable = root.add_file_observable(target_path)
+    observable.add_directive(DIRECTIVE_EXTRACT_IOCS)
+
+    adapter = AnalysisModuleAdapter(IOCExtractionAnalyzer(
+        context=test_context,
+        config=get_analysis_module_config(ANALYSIS_MODULE_IOC_EXTRACTION)))
+    adapter.root = root
+    assert adapter.execute_analysis(observable) == AnalysisExecutionResult.COMPLETED
+    return observable.get_and_load_analysis(IOCExtractionAnalysis)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("content,ioc_type,value", [
+    ("The loader beaconed to cdn.malicious-host[.]net.", F_FQDN, "cdn.malicious-host.net"),
+    ("Payloads came from update-check.top and evil[dot]com", F_FQDN, "update-check.top"),
+    ("Payloads came from update-check.top and evil[dot]com", F_FQDN, "evil.com"),
+    # defanged, so a TLD that is usually a file extension and a capital letter don't matter
+    ("Data was exfiltrated to temp[.]sh.", F_FQDN, "temp.sh"),
+    ("Staged on Login-Portal[.]com", F_FQDN, "Login-Portal.com"),
+    ("Resolved MALWARE-CDN.COM in the DNS logs", F_FQDN, "MALWARE-CDN.COM"),
+    # a site on a hosting platform
+    ("A lure on invoice-viewer[.]pages[.]dev", F_FQDN, "invoice-viewer.pages.dev"),
+    ("C2 at 185[.]174[.]100[.]203:8080", F_IP, "185.174.100.203"),
+    ("Phishing came from billing[@]invoice-portal[.]xyz", F_EMAIL_ADDRESS, "billing@invoice-portal.xyz"),
+])
+def test_extracts_article_indicators(test_context, content, ioc_type, value):
+    analysis = _extract_with_default_config(test_context, content)
+    assert value in analysis.details["iocs"][ioc_type]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("content,ioc_type,value,reason", [
+    ("FileVersion: 7.2.9.0", F_IP, "7.2.9.0", "version number"),
+    ("The archive held main.py and setup.zip", F_FQDN, "main.py", "file name"),
+    ("It calls Contoso.Shell.Run on start", F_FQDN, "Contoso.Shell.Run", "code"),
+    ("query process.name in the SIEM", F_FQDN, "process.name", "file name"),
+    ("Settings live in parse.conf", F_FQDN, "parse.conf", "no registrable domain"),
+    ("Lures were hosted on pages[.]dev", F_FQDN, "pages.dev", "no registrable domain"),
+])
+def test_rejects_what_is_not_an_indicator(test_context, content, ioc_type, value, reason):
+    analysis = _extract_with_default_config(test_context, content)
+    assert value not in analysis.details["iocs"].get(ioc_type, [])
+    assert (ioc_type, value, reason) in map(tuple, analysis.details["ignored"])
+
+
+@pytest.mark.unit
+def test_html_article_text(test_context):
+    # "actor@evil.com" XOR-encoded with key 0x42, as Cloudflare serves it
+    encoded = "42" + "".join(f"{ord(c) ^ 0x42:02x}" for c in "actor@evil.com")
+    page = (
+        '<html><body><nav><a href="/">navigation-only.com</a></nav>'
+        "<article><pre>netscan.exe<br>3073af95dfc18361caebccd69d0021a2<br>"
+        "efe8b9ff7ff93780c9162959a4c1e5ecf6e840a4</pre>"
+        "<table><tr><td>first-cell.net</td><td>second-cell.org</td></tr></table>"
+        "<p>C2 at <span>split-host</span>[.]com</p>"
+        f'<p>Mail from <a class="__cf_email__" data-cfemail="{encoded}">[email&#160;protected]</a> and '
+        '<span data-cfemail="424">[email protected]</span></p></article>'
+        "<footer>contact@publisher.com</footer></body></html>"
+    )
+    analysis = _extract_with_default_config(test_context, page, file_name="article.html")
+
+    assert analysis.details["iocs"] == {
+        F_MD5: ["3073af95dfc18361caebccd69d0021a2"],
+        F_SHA1: ["efe8b9ff7ff93780c9162959a4c1e5ecf6e840a4"],
+        F_FQDN: ["first-cell.net", "second-cell.org", "split-host.com"],
+        F_EMAIL_ADDRESS: ["actor@evil.com"],
+    }
+
+
+@pytest.mark.unit
+def test_skips_pdf(test_context):
+    """pdftotext passes the directive on to the text of a pdf, so the pdf itself is not read."""
+    analysis = _extract_with_default_config(test_context, "%PDF-1.4\nC2 at 185.174.100.203", file_name="report.pdf")
+    assert analysis is None
+
+
+@pytest.mark.unit
+def test_fqdn_from_logs_skips_prose_checks(test_context, datadir):
+    """A pattern without prose: true is not reading prose, so its names are not checked."""
+    root = create_root_analysis(analysis_mode='test_single')
+    root.initialize_storage()
+
+    target_path = root.create_file_path("dns.json")
+    with open(target_path, "w") as fp:
+        fp.write('{"dns_domain": "update.zip"}\n{"dns_domain": "Contoso.Shell.Run"}\n{"dns_domain": "host.corp.local"}')
+
+    observable = root.add_file_observable(target_path)
+    observable.add_directive(DIRECTIVE_EXTRACT_IOCS)
+
+    adapter, _ = _create_analyzer(test_context, datadir, "test_fqdn_from_logs.yaml")
+    adapter.root = root
+    assert adapter.execute_analysis(observable) == AnalysisExecutionResult.COMPLETED
+
+    analysis = observable.get_and_load_analysis(IOCExtractionAnalysis)
+    assert analysis.details["iocs"] == {F_FQDN: ["update.zip", "Contoso.Shell.Run", "host.corp.local"]}
+    assert analysis.details["ignored"] == []

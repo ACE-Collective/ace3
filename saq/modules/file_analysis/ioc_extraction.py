@@ -15,6 +15,9 @@ from saq.analysis.analysis import Analysis
 from saq.constants import (
     DIRECTIVE_EXTRACT_IOCS,
     F_FILE,
+    F_FQDN,
+    F_IP,
+    F_IPV4,
     F_URL,
     R_EXTRACTED_FROM,
     AnalysisExecutionResult,
@@ -23,6 +26,22 @@ from saq.environment import get_base_dir, get_temp_dir
 from saq.modules import AnalysisModule
 from saq.modules.config import AnalysisModuleConfig
 from saq.observables.file import FileObservable
+from saq.observables.type_hierarchy import get_type_hierarchy
+
+# elements of a web page around the text that rarely hold indicators but often hold names that aren't
+HTML_BOILERPLATE = ["nav", "header", "footer", "aside", "form"]
+
+# elements that end a line of the page's text
+HTML_LINE_ELEMENTS = [
+    "address", "article", "blockquote", "br", "dd", "div", "dt", "h1", "h2", "h3", "h4", "h5", "h6",
+    "hr", "li", "p", "pre", "section", "td", "th", "tr",
+]
+
+# TLDs that, written plainly, are more often a file extension than a domain (setup.zip, main.py)
+FILE_LIKE_TLDS = frozenset({"id", "md", "mov", "name", "pl", "ps", "py", "rs", "sh", "so", "zip"})
+
+# "FileVersion: 7.2.9.0", "build 10.0.1.5", "v1.2.3.4"
+VERSION_PREFIX = re.compile(r"(?:version|build|\bv)[\s:]*$", re.IGNORECASE)
 
 
 class BaseConfig(BaseModel):
@@ -49,6 +68,10 @@ class BaseConfig(BaseModel):
 class PatternConfig(BaseConfig):
     pattern: str = Field(..., description="Python-compatible regular expression")
     type: str = Field(..., description="ACE observable type to create")
+    prose: bool = Field(
+        default=False,
+        description="An fqdn pattern matches names written in prose, so a name without a public suffix, or that looks like a file name or code and wasn't defanged, is skipped",
+    )
 
 
 class URLConfig(BaseConfig): ...
@@ -81,7 +104,7 @@ class IOCExtractionAnalysis(Analysis):
         self.details = {
             "iocs": defaultdict(list),  # Dict of type -> list of values
             "total_count": 0,
-            "ignored": [],  # List of (type, value, matching ignore pattern) for IOCs that were ignored
+            "ignored": [],  # List of (type, value, matching ignore pattern or why it was rejected) for IOCs that were ignored
         }
 
     @override
@@ -111,6 +134,7 @@ class IOCExtractionAnalyzer(AnalysisModule):
 
         # Track the unique observables to add, keyed by (type, value) with the config that found them
         self._observables_to_add: dict[tuple[str, str], CompiledPatternConfig | CompiledURLConfig] = {}
+        self._tld_extract = None
 
     @classmethod
     def get_config_class(cls) -> Type[AnalysisModuleConfig]:
@@ -224,6 +248,59 @@ class IOCExtractionAnalyzer(AnalysisModule):
                 return ignore_pattern.pattern
         return None
 
+    def _refang(self, text: str) -> str:
+        """Re-fang the text until no more changes occur."""
+        changed = True
+        while changed:
+            changed = False
+            for replacement, patterns in self._compiled_refang_patterns.items():
+                for compiled_config in patterns:
+                    new_text, num_subs = compiled_config.subn(replacement, text)
+                    if num_subs > 0:
+                        changed = True
+                        text = new_text
+
+        return text
+
+    def _registered_parts(self, name: str):
+        """The public suffix list parts of a name. A hosting platform's own domain (github.io, pages.dev)
+        has no domain part, a site hosted on it does."""
+        if self._tld_extract is None:
+            # imported here: tldextract loads requests, which most processes that import this module never use
+            import tldextract
+
+            # the bundled suffix list: by default tldextract fetches one over the network, with no timeout
+            self._tld_extract = tldextract.TLDExtract(suffix_list_urls=(), cache_dir=None)
+
+        return self._tld_extract(name.lower(), include_psl_private_domains=True)
+
+    def _rejection(self, config: PatternConfig, value: str, text: str, start: int, defanged_text: str) -> str | None:
+        """Why a value a pattern matched is not an indicator, or None if it is one. These checks need
+        what a regular expression can't express: the public suffix list, the case of the whole name."""
+        hierarchy = get_type_hierarchy()
+        if hierarchy.is_subtype(config.type, F_IP) or hierarchy.is_subtype(config.type, F_IPV4):
+            if VERSION_PREFIX.search(text, max(0, start - 20), start):
+                return "version number"
+
+        elif config.prose and hierarchy.is_subtype(config.type, F_FQDN):
+            parts = self._registered_parts(value)
+            if not parts.domain or not parts.suffix:
+                return "no registrable domain"
+
+            # a name the author defanged is meant as an indicator
+            if value in defanged_text:
+                return None
+
+            if parts.suffix in FILE_LIKE_TLDS:
+                return "file name"
+
+            # domains are written in one case: a capitalized dotted name (System.Net.Http) is code,
+            # unless it starts a sentence
+            if not (value[1:].islower() or value.isupper()):
+                return "code"
+
+        return None
+
     def execute_analysis(self, _file: FileObservable) -> AnalysisExecutionResult:
         if not self._initialized:
             yaml_path = os.path.join(
@@ -251,30 +328,30 @@ class IOCExtractionAnalyzer(AnalysisModule):
             logging.info(f"file {_file} is too large for IOC extraction")
             return AnalysisExecutionResult.COMPLETED
 
+        # imported here: is_file_type loads PIL
+        from saq.modules.file_analysis.is_file_type import is_pdf_file
+
+        # pdftotext passes the directive on to the text it extracts
+        if is_pdf_file(local_file_path):
+            return AnalysisExecutionResult.COMPLETED
+
         # Parse the text (visible text if HTML)
         with open(local_file_path, "r", errors="ignore") as f:
             raw_text = f.read()
             try:
-                soup = BeautifulSoup(raw_text, "lxml")
-                text = soup.get_text()
+                text = html_text(raw_text)
             except Exception as e:
                 logging.debug(f"failed to parse file {local_file_path} as HTML: {e}")
                 text = raw_text
 
-        # Re-fang the text until no more changes occur
         original_text = text
-        changed = True
-        while changed:
-            changed = False
-            for replacement, patterns in self._compiled_refang_patterns.items():
-                for compiled_config in patterns:
-                    new_text, num_subs = compiled_config.subn(replacement, text)
-                    if num_subs > 0:
-                        changed = True
-                        text = new_text
+        text = self._refang(text)
+
+        # what the author wrote defanged: the words the re-fanging changed, re-fanged on their own
+        defanged_text = " ".join(self._refang(word) for word in set(original_text.split()) - set(text.split()))
 
         # Keep track of the IOCs that were ignored (to include in the analysis details)
-        ignored: set[tuple[str, str, str]] = set()  # (type, value, matching ignore pattern)
+        ignored: set[tuple[str, str, str]] = set()  # (type, value, matching ignore pattern or why it was rejected)
 
         # Extract URLs
         if self._compiled_url_config:
@@ -296,6 +373,11 @@ class IOCExtractionAnalyzer(AnalysisModule):
                     ignored.add(
                         (compiled_config.config.type, value, matching_ignore_pattern)
                     )
+                    continue
+
+                start = match.start(1) if match.groups() else match.start()
+                if reason := self._rejection(compiled_config.config, value, text, start, defanged_text):
+                    ignored.add((compiled_config.config.type, value, reason))
                     continue
 
                 self._observables_to_add[(compiled_config.config.type, value)] = compiled_config
@@ -347,3 +429,27 @@ class IOCExtractionAnalyzer(AnalysisModule):
 
         analysis.details["ignored"] = sorted(ignored)
         return AnalysisExecutionResult.COMPLETED
+
+
+def html_text(page: str) -> str:
+    """The text of an HTML page without its navigation and footers, with a line break after each
+    block element so that the cells of a table or the lines of a <br> list don't run together."""
+    soup = BeautifulSoup(page, "lxml")
+    for element in soup.find_all(HTML_BOILERPLATE):
+        element.decompose()
+
+    for element in soup.find_all(HTML_LINE_ELEMENTS):
+        element.insert_after("\n")
+
+    # Cloudflare replaces anything email-shaped on a page it serves, user@<ip> indicators included,
+    # with "[email protected]" and the address XOR-encoded in data-cfemail
+    for element in soup.select("[data-cfemail]"):
+        try:
+            key, *address = bytes.fromhex(element["data-cfemail"])
+        except ValueError:
+            # not an address Cloudflare encoded: the page's own text stays as it is
+            continue
+
+        element.replace_with("".join(chr(b ^ key) for b in address))
+
+    return soup.get_text()

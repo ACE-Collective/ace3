@@ -2861,6 +2861,10 @@ mailboxes). It is opted in with `cache_ttl: 21600` (6h) in
 - **Size guard.** `dom.html`/`requests.json` are normally KB-to-low-MB. A heavy
   crawl that exceeds `analysis_cache.file_blob_max_bytes` (16 MiB/file) hits the
   `file_too_large` write-refusal and simply re-runs live — graceful, not a bug.
+- **`extract_iocs` is set again on a replay.** A URL with `extract_iocs` passes
+  it on to its `dom.html`, so the cached delta carries the directive of the URL
+  that was scanned, which the key leaves out. `on_cache_hit` adds or removes it
+  from the replayed `dom.html` by the directives of the URL it was replayed for.
 
 ---
 

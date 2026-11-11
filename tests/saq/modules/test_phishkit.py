@@ -10,7 +10,7 @@ import pytest
 from urlfinderlib import find_urls
 
 from saq.configuration.config import get_analysis_module_config
-from saq.constants import ANALYSIS_MODE_CORRELATION, ANALYSIS_MODULE_HTML_JS_EXTRACTION, ANALYSIS_MODULE_OCR, ANALYSIS_MODULE_PHISHKIT_ANALYZER, DIRECTIVE_CRAWL, DIRECTIVE_EXTRACT_URLS, DIRECTIVE_RENDER, DIRECTIVE_YARA_META_PREFIX, F_FILE, F_URL, R_DOWNLOADED_FROM, AnalysisExecutionResult
+from saq.constants import ANALYSIS_MODE_CORRELATION, ANALYSIS_MODULE_HTML_JS_EXTRACTION, ANALYSIS_MODULE_OCR, ANALYSIS_MODULE_PHISHKIT_ANALYZER, DIRECTIVE_CRAWL, DIRECTIVE_EXTRACT_IOCS, DIRECTIVE_EXTRACT_URLS, DIRECTIVE_RENDER, DIRECTIVE_YARA_META_PREFIX, F_FILE, F_URL, R_DOWNLOADED_FROM, AnalysisExecutionResult
 from saq.modules.phishkit import (
     PhishkitAnalysis,
     PhishkitAnalyzer,
@@ -281,7 +281,8 @@ def test_phishkit_analyzer_execute_analysis_url_success(monkeypatch, test_contex
 
 
 @pytest.mark.integration
-def test_phishkit_custom_requirement_url_requires_crawl_directive(test_context):
+@pytest.mark.parametrize("directive", [DIRECTIVE_CRAWL, DIRECTIVE_EXTRACT_IOCS])
+def test_phishkit_custom_requirement_url_requires_crawl_directive(test_context, directive):
     """A URL without the crawl directive is rejected by custom_requirement, not
     execute_analysis. Gating here (before accepts() checks for prior analysis)
     means no "no analysis" sentinel is recorded, so the module is re-dispatched
@@ -300,8 +301,8 @@ def test_phishkit_custom_requirement_url_requires_crawl_directive(test_context):
     assert analyzer.custom_requirement(url_observable) is False
     assert url_observable.get_and_load_analysis(PhishkitAnalysis) is None
 
-    # once the directive lands, the module accepts the observable
-    url_observable.add_directive(DIRECTIVE_CRAWL)
+    # once the directive lands, the module accepts the observable (extract_iocs needs the page too)
+    url_observable.add_directive(directive)
     assert analyzer.custom_requirement(url_observable) is True
 
 
@@ -1546,7 +1547,7 @@ def test_phishkit_analyzer_file_scan_passes_proxy(monkeypatch, test_context):
 # ----------------------------------------------------------------------
 
 def _drive_phishkit_scan(monkeypatch, out_dir, *, interrupted=False,
-                         url="https://example.com/phish", document_url=None):
+                         url="https://example.com/phish", document_url=None, directive=DIRECTIVE_CRAWL):
     """Drive PhishkitAnalyzer through its REAL delayed lifecycle and return
     (analyzer, root, observable, merged_delta) — the delta the executor would
     cache.
@@ -1590,7 +1591,7 @@ def _drive_phishkit_scan(monkeypatch, out_dir, *, interrupted=False,
     root = create_root_analysis(analysis_mode="test_single")
     root.initialize_storage()
     obs = root.add_observable_by_spec(F_URL, url)
-    obs.add_directive(DIRECTIVE_CRAWL)
+    obs.add_directive(directive)
     analyzer = PhishkitAnalyzer(
         get_analysis_module_config(ANALYSIS_MODULE_PHISHKIT_ANALYZER),
         context=_create_delaying_context(root))
@@ -1712,6 +1713,38 @@ def test_phishkit_cache_write_and_replay(monkeypatch, tmp_path):
     assert not any(o.type == F_URL and o.value == "https://evil.example/next-stage"
                    for o in root2.observables), \
         "extracted URL leaked to root instead of nesting under the analysis"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("scanned_with", [DIRECTIVE_CRAWL, DIRECTIVE_EXTRACT_IOCS])
+@pytest.mark.parametrize("replayed_for", [DIRECTIVE_CRAWL, DIRECTIVE_EXTRACT_IOCS])
+def test_phishkit_passes_extract_iocs_to_the_dom(monkeypatch, tmp_path, scanned_with, replayed_for):
+    """dom.html gets extract_iocs when the scanned URL has it, and a cached scan replayed for
+    another URL gets it from that URL, not from the one that was scanned."""
+    monkeypatch.setattr("saq.modules.phishkit.get_phishkit_scanner_version",
+                        lambda: {"image_id": "sha256:deadbeef"})
+    blob_store = LocalHardlinkBlobStore(
+        LocalHardlinkBlobStoreConfig(root_dir=str(tmp_path / "blobs")))
+
+    def dom(observable):
+        [result] = [o for o in observable.get_and_load_analysis(PhishkitAnalysis).observables
+                    if o.type == F_FILE and o.file_name == "dom.html"]
+        return result
+
+    analyzer, root, obs, delta = _drive_phishkit_scan(monkeypatch, str(tmp_path / "scan"), directive=scanned_with)
+    assert dom(obs).has_directive(DIRECTIVE_EXTRACT_IOCS) == (scanned_with == DIRECTIVE_EXTRACT_IOCS)
+
+    delta.cache_key = generate_cache_key(obs, analyzer)
+    assert put_cached_delta(delta, analyzer, blob_store, root=root) is not None
+
+    root2 = create_root_analysis(analysis_mode="test_single")
+    root2.initialize_storage()
+    obs2 = root2.add_observable_by_spec(F_URL, obs.value)
+    obs2.add_directive(replayed_for)
+    apply_delta(root2, obs2, get_cached_delta(obs2, analyzer, blob_store).delta, blob_store)
+    analyzer.on_cache_hit(root2, obs2)
+
+    assert dom(obs2).has_directive(DIRECTIVE_EXTRACT_IOCS) == (replayed_for == DIRECTIVE_EXTRACT_IOCS)
 
 
 @pytest.mark.integration

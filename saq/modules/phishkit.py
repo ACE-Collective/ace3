@@ -13,7 +13,7 @@ from fluent import sender
 from pydantic import Field
 from saq.analysis import Analysis
 from saq.analysis.observable import Observable
-from saq.constants import ANALYSIS_MODE_CORRELATION, DIRECTIVE_CRAWL, DIRECTIVE_EXTRACT_URLS, DIRECTIVE_RENDER, F_URL, F_FILE, R_DOWNLOADED_FROM, AnalysisExecutionResult
+from saq.constants import ANALYSIS_MODE_CORRELATION, DIRECTIVE_CRAWL, DIRECTIVE_EXTRACT_IOCS, DIRECTIVE_EXTRACT_URLS, DIRECTIVE_RENDER, F_URL, F_FILE, R_DOWNLOADED_FROM, AnalysisExecutionResult
 from saq.environment import get_base_dir
 from saq.modules import AnalysisModule
 from saq.modules.config import AnalysisModuleConfig
@@ -332,8 +332,8 @@ class PhishkitAnalyzer(AnalysisModule):
         allow observables to gain the crawl/render directives by other modules.
         """
         if observable.type == F_URL:
-            # urls require crawl directives
-            if not observable.has_directive(DIRECTIVE_CRAWL):
+            # urls require crawl directives, or extract_iocs, which needs the page
+            if not (observable.has_directive(DIRECTIVE_CRAWL) or observable.has_directive(DIRECTIVE_EXTRACT_IOCS)):
                 return False
             url_lc = observable.value.lower()
             for pattern in self._deny_crawl_patterns:
@@ -429,12 +429,15 @@ class PhishkitAnalyzer(AnalysisModule):
         """A cached PhishkitAnalysis was replayed instead of running a live scan.
         The replayed analysis carries the original scan's metrics, so emit a
         dedicated ``cache_served`` event recording exactly the bytes and scan
-        time this cache hit avoided."""
-        if not self.fluent_bit_metrics_sender:
-            return
-
+        time this cache hit avoided. It also carries the directives of the
+        scanned URL's dom.html, which this URL's own replace."""
         analysis = observable.get_analysis(PhishkitAnalysis)
         if analysis is None:
+            return
+
+        self._pass_on_extract_iocs(observable, analysis)
+
+        if not self.fluent_bit_metrics_sender:
             return
 
         metrics = analysis.metrics or {}
@@ -449,6 +452,21 @@ class PhishkitAnalyzer(AnalysisModule):
             })
         except Exception as e:
             logging.exception(f"failed to send cache_served to fluent-bit for {observable}: {e}")
+
+    def _pass_on_extract_iocs(self, observable: Observable, analysis: PhishkitAnalysis) -> None:
+        """extract_iocs on a URL asks for the IOCs of the page it serves, which is dom.html. The scan is
+        cached by URL alone and replayed for other alerts, so a replay sets this again from its own URL."""
+        if observable.type != F_URL:
+            return
+
+        for file_observable in analysis.observables:
+            if file_observable.type != F_FILE or file_observable.file_name != DOM_NAME:
+                continue
+
+            if observable.has_directive(DIRECTIVE_EXTRACT_IOCS):
+                file_observable.add_directive(DIRECTIVE_EXTRACT_IOCS)
+            else:
+                file_observable.remove_directive(DIRECTIVE_EXTRACT_IOCS)
 
     def _emit_scan_dispatched(self, observable: Observable, analysis: "PhishkitAnalysis") -> None:
         """Emit a scan-dispatch event to fluent-bit. Pair with _emit_scan_outcome.
@@ -810,6 +828,8 @@ class PhishkitAnalyzer(AnalysisModule):
 
         if dom_observable is not None:
             self._link_document_url(observable, analysis, dom_observable, scanned_url_value)
+
+        self._pass_on_extract_iocs(observable, analysis)
 
         self._emit_scan_outcome(
             observable, analysis, "failed" if analysis.error else "success"

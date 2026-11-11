@@ -1,0 +1,4 @@
+# An fqdn taken from a field of a log, without prose: true
+patterns:
+  - pattern: '"dns_domain":\s*"([^"]+)"'
+    type: fqdn

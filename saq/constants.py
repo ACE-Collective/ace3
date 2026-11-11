@@ -398,7 +398,7 @@ DIRECTIVE_DESCRIPTIONS = {
     DIRECTIVE_DHASH: 'compare the dhash of the image against known images',
     DIRECTIVE_EXCLUDE_ALL: 'instructs ACE to NOT analyze this observable at all',
     DIRECTIVE_EXTRACT_EMAIL: 'extract email from exchange or o365',
-    DIRECTIVE_EXTRACT_IOCS: 'extract IOCs from the file',
+    DIRECTIVE_EXTRACT_IOCS: 'extract IOCs from the file, or from the page the URL serves',
     DIRECTIVE_EXTRACT_PCAP: 'extract PCAP for the given observable and given time',
     DIRECTIVE_EXTRACT_URLS: 'extract URLs from the given file',
     DIRECTIVE_EXTRACT_URLS_DOMAIN_AS_URL: 'extract URLs from the given file and treat domain names as URLs',

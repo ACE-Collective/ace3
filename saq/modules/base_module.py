@@ -1017,7 +1017,8 @@ class AnalysisModule(FileWatcherMixin):
     def on_cache_hit(self, root: RootAnalysisInterface, observable: Observable) -> None:
         """Called after a cached analysis has been replayed for this module, in place
         of execute_analysis. Default is a no-op; override to emit hit-time telemetry
-        from the replayed analysis (available via observable.get_analysis)."""
+        from the replayed analysis (available via observable.get_analysis), or to redo
+        what depends on the observable's directives, which the cache key leaves out."""
         pass
 
     # ========================================

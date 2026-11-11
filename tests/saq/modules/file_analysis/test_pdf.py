@@ -10,12 +10,13 @@ import pytest
 
 from saq.analysis.root import RootAnalysis, load_root
 from saq.configuration.config import get_analysis_module_config
-from saq.constants import ANALYSIS_MODE_ANALYSIS, DIRECTIVE_EXTRACT_URLS, F_FILE, R_EXTRACTED_FROM
+from saq.constants import ANALYSIS_MODE_ANALYSIS, DIRECTIVE_EXTRACT_IOCS, DIRECTIVE_EXTRACT_URLS, F_FILE, F_IP, R_EXTRACTED_FROM
 from saq.engine.core import Engine
 from saq.engine.enums import EngineExecutionMode
 from saq.modules.file_analysis.archive import ArchiveAnalyzer
 from saq.modules.file_analysis import pdf as pdf_module
 from saq.modules.file_analysis.exif import ExifAnalyzer
+from saq.modules.file_analysis.ioc_extraction import IOCExtractionAnalysis
 from saq.modules.file_analysis.pdf import PDFAnalysis, PDFAnalyzer, PDFTextAnalysis, PDFTextAnalyzer
 from saq.modules.file_analysis.qrcode import QRCodeAnalyzer
 from saq.util.uuid import get_storage_dir, storage_dir_from_uuid
@@ -25,10 +26,10 @@ TEXT = "Your invoice is ready"
 FORM_PAYLOAD = b"<script>location='https://form.example.com/landing'</script>" * 2
 
 
-def _pdf(tmp_path: Path, name: str = "document.pdf", annotation_uri: str = None, form_value: str = None, javascript: dict = None) -> Path:
+def _pdf(tmp_path: Path, name: str = "document.pdf", annotation_uri: str = None, form_value: str = None, javascript: dict = None, text: str = TEXT) -> Path:
     pdf = pikepdf.new()
     font = pdf.make_indirect(pikepdf.Dictionary(Type=pikepdf.Name.Font, Subtype=pikepdf.Name.Type1, BaseFont=pikepdf.Name.Helvetica))
-    contents = pdf.make_stream(f"BT /F1 24 Tf 72 720 Td ({TEXT}) Tj ET".encode())
+    contents = pdf.make_stream(f"BT /F1 24 Tf 72 720 Td ({text}) Tj ET".encode())
     page = pikepdf.Dictionary(
         Type=pikepdf.Name.Page,
         MediaBox=[0, 0, 612, 792],
@@ -61,9 +62,11 @@ def _pdf(tmp_path: Path, name: str = "document.pdf", annotation_uri: str = None,
     return path
 
 
-def _analyze(root_analysis, path: Path, *modules: str):
+def _analyze(root_analysis, path: Path, *modules: str, directives: tuple[str, ...] = ()):
     root_analysis.analysis_mode = "test_groups"
     file_observable = root_analysis.add_file_observable(str(path))
+    for directive in directives:
+        file_observable.add_directive(directive)
     root_analysis.save()
     root_analysis.schedule()
 
@@ -379,6 +382,17 @@ def test_pdftotext(root_analysis, tmp_path):
     assert any(ArchiveAnalyzer.__name__ in name for name in text.excluded_analysis)
     with open(text.full_path) as fp:
         assert TEXT in fp.read()
+
+
+@pytest.mark.integration
+def test_pdftotext_passes_extract_iocs_to_the_text(root_analysis, tmp_path):
+    pdf = _analyze(root_analysis, _pdf(tmp_path, text="C2 at 185.174.100.203"), "pdftotext", "ioc_extraction",
+                   directives=(DIRECTIVE_EXTRACT_IOCS,))
+
+    [text] = [o for o in pdf.get_and_load_analysis(PDFTextAnalysis).observables if o.type == F_FILE]
+    assert text.has_directive(DIRECTIVE_EXTRACT_IOCS)
+    assert text.get_and_load_analysis(IOCExtractionAnalysis).details["iocs"] == {F_IP: ["185.174.100.203"]}
+    assert not pdf.get_and_load_analysis(IOCExtractionAnalysis)
 
 
 @pytest.mark.integration
