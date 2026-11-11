@@ -1,7 +1,7 @@
 """FastAPI application factory for the ACE AI investigation API.
 
 A deliberately small app: the query routes for the configured read-only backends, backend
-discovery, alert reads (alert + version token, saq.log, package download), the ACE Event read,
+discovery, alert reads (alert + version token, saq.log, package download, file content), the ACE Event read,
 alert search (the RAG surface for agentic triage), the bulk export of alerts and observables for
 offline analysis, and health. It runs in its own container with no encryption capability (see
 aceapi_ai.startup_checks, enforced by the entrypoint) -- nothing here may depend on decrypting

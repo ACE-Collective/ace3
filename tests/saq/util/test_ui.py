@@ -24,6 +24,18 @@ def test_hexdump_is_hexdump_c(content):
 
 
 @pytest.mark.unit
+@pytest.mark.skipif(shutil.which("hexdump") is None, reason="needs hexdump to compare with")
+@pytest.mark.parametrize("start", [5, 32])
+def test_hexdump_of_a_range_counts_offsets_from_the_start_of_the_file(tmp_path, start):
+    """hexdump(data[start:], start) is `hexdump -C -s start`, a squeezed run included."""
+    content = b"head" + b"\xff" * 64 + b"tail"
+    path = tmp_path / "sample.bin"
+    path.write_bytes(content)
+    expected = subprocess.run(["hexdump", "-C", "-s", str(start), str(path)], capture_output=True, check=True).stdout.decode()
+    assert hexdump(content[start:], start) == expected
+
+
+@pytest.mark.unit
 def test_hexdump_lines_takes_chunks():
     assert list(hexdump_lines(iter([b"0123456789abcdef", b"0123456789abcdef", b"!"]))) == [
         "00000000  30 31 32 33 34 35 36 37  38 39 61 62 63 64 65 66  |0123456789abcdef|\n",

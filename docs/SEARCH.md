@@ -284,7 +284,8 @@ default, and `excluded_test_alerts` in the response counts them (null when none 
 (concurrency slot first, then per-minute/hourly; 429 with `Retry-After`, 503 when the limiter is
 unavailable, 504 on timeout) and audited (`AI_AUDIT` lines with the full query, filters,
 `include_test_alerts`, `excluded_test_alerts` and the returned uuids). This is the RAG surface for agentic triage: each result carries the alert's
-disposition, and `GET /ai/v1/alerts/{uuid}` fetches the full tree for anything worth a closer look.
+disposition, and `GET /ai/v1/alerts/{uuid}` fetches the full tree for anything worth a closer look
+(`docs/AI_API.md` covers the rest of the AI API).
 
 **CLI.** `ace search index [-u UUID | --all | STORAGE_DIR] [--sync] [-v]`,
 `ace search query "<text or field terms>" [--lane semantic|lexical] [--limit N] [--json] [--include-tests]`

@@ -311,15 +311,16 @@ class TestRouteCoverage:
             assert _dependant_permission_pairs(dependant) == {("ai", name)}
 
     def test_ai_static_routes_gate_their_static_minor(self):
-        """Every /alerts/... route on the AI app requires exactly ai:alert, /events/{id} exactly
-        ai:event and every /export/... route exactly ai:export -- and all of them exist (a renamed
-        route must not silently drop out of the sweep)."""
+        """Every /alerts/... route on the AI app requires exactly ai:alert (the file content route
+        exactly ai:file), /events/{id} exactly ai:event and every /export/... route exactly
+        ai:export -- and all of them exist (a renamed route must not silently drop out of the sweep)."""
         import aceapi_ai.application
 
         expected = {
             "/alerts/{alert_uuid}": {("ai", "alert")},
             "/alerts/{alert_uuid}/logs": {("ai", "alert")},
             "/alerts/{alert_uuid}/download": {("ai", "alert")},
+            "/alerts/{alert_uuid}/observables/{observable_uuid}/content": {("ai", "file")},
             "/events/{event_ref}": {("ai", "event")},
             "/export/alerts": {("ai", "export")},
             "/export/observables": {("ai", "export")},

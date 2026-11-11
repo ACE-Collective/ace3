@@ -1,19 +1,22 @@
 """Alert reads for the AI investigation API: the alert itself (with its version token as an ETag),
-its saq.log, and the encrypted package download.
+its saq.log, the encrypted package download, and one range of a file observable's content.
 
 Reuses the aceapi_v2 alert service but sits behind its own ai:alert permission, so an AI key's scope
 never has to leave the ai: major -- a key misrouted to the main app passes nothing there. Together
 with /events these are the reads investigation tooling needs to keep a case in step with ACE
-without ever holding a key that reaches the main API.
+without ever holding a key that reaches the main API. File content needs ai:file instead, so that
+handing possibly hostile file content to a model is a grant of its own.
 """
 
 import logging
 import os
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from starlette.background import BackgroundTask
 
+from aceapi_ai.alerts import service as files_service
+from aceapi_ai.alerts.schemas import DEFAULT_FILE_CONTENT_LENGTH, MAX_FILE_CONTENT_LENGTH, FileContent
 from aceapi_ai.audit import audit_event
 from aceapi_ai.dependencies import get_current_auth
 from aceapi_v2.alerts import service
@@ -27,6 +30,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _require_ai_alert = require_permission("ai", "alert", auth_dependency=get_current_auth)
+_require_ai_file = require_permission("ai", "file", auth_dependency=get_current_auth)
 
 
 def _safe_unlink(path: str) -> None:
@@ -98,3 +102,23 @@ async def download_alert(
         filename=f"{alert_uuid}.zip",
         background=BackgroundTask(_safe_unlink, zip_path),
     )
+
+
+@router.get(
+    "/{alert_uuid}/observables/{observable_uuid}/content",
+    response_model=FileContent,
+    responses={416: {"description": "offset is past the end of the file"}},
+)
+async def get_file_content(
+    alert_uuid: str,
+    observable_uuid: str,
+    request: Request,
+    auth: Annotated[ApiAuthResult, Depends(_require_ai_file)],
+    mode: Annotated[Literal["text", "hex"], Query(
+        description="text: UTF-8 with undecodable bytes replaced; hex: as `hexdump -C -s offset` prints it")] = "text",
+    offset: Annotated[int, Query(ge=0)] = 0,
+    length: Annotated[int, Query(ge=1, le=MAX_FILE_CONTENT_LENGTH)] = DEFAULT_FILE_CONTENT_LENGTH,
+) -> FileContent:
+    """One range of the content of a file observable of the alert. The alert itself carries only a
+    file's metadata; a client reads the content a range at a time, following next_offset."""
+    return await files_service.get_file_content(alert_uuid, observable_uuid, mode, offset, length, auth, request)

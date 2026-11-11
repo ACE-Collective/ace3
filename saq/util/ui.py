@@ -126,11 +126,12 @@ def hexdump_line_html(offset: int, chunk: bytes, marked: range) -> str:
     return f"{offset:08x}  {render(hex_cells)}  |{render(text_cells)}|"
 
 
-def hexdump_lines(chunks: Iterable[bytes]) -> Iterator[str]:
+def hexdump_lines(chunks: Iterable[bytes], start: int = 0) -> Iterator[str]:
     """The lines `hexdump -C` prints for data given as 16 byte chunks (the last one may be shorter):
     16 bytes a line as the offset, the bytes in hex and the printable ones as text, a run of lines
-    repeating the one before it as a single "*", and the length last."""
-    offset = 0
+    repeating the one before it as a single "*", and the length last. start is the offset of the
+    first chunk in the file, for a dump of a range of it (`hexdump -C -s start`)."""
+    offset = start
     previous = None
     squeezing = False
     for chunk in chunks:
@@ -148,6 +149,6 @@ def hexdump_lines(chunks: Iterable[bytes]) -> Iterator[str]:
         yield f"{offset:08x}\n"
 
 
-def hexdump(data: bytes) -> str:
-    """data as `hexdump -C` prints it."""
-    return "".join(hexdump_lines(data[i:i + 16] for i in range(0, len(data), 16)))
+def hexdump(data: bytes, start: int = 0) -> str:
+    """data as `hexdump -C` prints it; start is its offset in the file it was read from."""
+    return "".join(hexdump_lines((data[i:i + 16] for i in range(0, len(data), 16)), start))
