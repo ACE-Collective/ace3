@@ -1741,6 +1741,38 @@ def test_tree_condition_match_count_invalid_in_yaml(caplog):
 
 
 @pytest.mark.unit
+def test_tree_condition_observable_match_tags_match_per_tag():
+    """A collection property such as tags matches when any one element does, so ^tag$ is exact."""
+
+    root = create_root_analysis(analysis_mode="test_single")
+    root.initialize_storage()
+
+    class UrlParseLikeAnalysis(Analysis):
+        pass
+
+    url = root.add_observable_by_spec(F_URL, "https://shared.example.org/login")
+    url.add_tag("suspect:new_domain")
+    url.add_tag("known_indicator")
+    analysis = UrlParseLikeAnalysis()
+    url.add_analysis(analysis)
+    fqdn = analysis.add_observable_by_spec(F_FQDN, "shared.example.org")
+    module_path = f"{UrlParseLikeAnalysis.__module__}:{UrlParseLikeAnalysis.__name__}"
+
+    def matches(pattern):
+        return TreeCondition(analysis_type=module_path, scope="parent",
+                             observable_match={"tags": re.compile(pattern)}).evaluate(fqdn, root)
+
+    assert matches(r"^known_indicator$")
+    assert matches(r"^suspect:")
+    # unanchored, as rules have always written it
+    assert matches(r"indicator")
+    assert not matches(r"^indicator$")
+    # elements are matched one at a time, never the list's text
+    assert not matches(r"new_domain.*known")
+    assert not matches(r"^\[")
+
+
+@pytest.mark.unit
 def test_tree_condition_observable_match_file_name():
     """observable_match should work with file_name attribute on FileObservable."""
 

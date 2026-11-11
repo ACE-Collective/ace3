@@ -171,7 +171,7 @@ tree_conditions:
       email.from_address: "soc@third-party.com"   # dot-notation path, regex value
     observable_match:
       file_name: ".*\\.html$"   # regex against the matching analysis's observable
-                                # (supported props: type, value, file_name)
+                                # (supported props: type, value, file_name, tags, directives)
     produces_observable_type: "url"               # matched analysis must have PRODUCED this type
     produces_observable_value: ".*example\\.com"  # optional regex on the produced observable's value
 ```
@@ -199,7 +199,8 @@ PhishkitAnalysis".
 the remaining path is applied to each element and the condition matches if *any* element matches.
 
 `observable_match` regex-matches properties of the *matching analysis's* observable (e.g. `type`,
-`value`, `file_name`).
+`value`, `file_name`). A collection property (`tags`, `directives`) matches when any one element
+does, so `tags: "^phish$"` requires exactly that tag.
 
 > Careful when combining `observable_match` with `negate: true`. If the named property does not exist
 > on the observable at all — `file_name` on a `url`, say — the property check fails, the analysis is

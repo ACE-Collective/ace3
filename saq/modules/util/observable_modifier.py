@@ -251,7 +251,11 @@ class TreeCondition:
             value = getattr(obs, attr, None)
             if value is None:
                 return False
-            if not pattern.search(str(value)):
+            # a collection (tags, directives) matches when any element does, so `^tag$` is exact
+            if isinstance(value, (list, tuple, set, frozenset)):
+                if not any(pattern.search(str(element)) for element in value):
+                    return False
+            elif not pattern.search(str(value)):
                 return False
         return True
 
