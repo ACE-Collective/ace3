@@ -541,6 +541,9 @@ def test_remediation_filter_on_the_manage_page(web_client, analyst):
     the email remediators and probes configured, the remediator by its display name, and shows
     each stored row selected, a source that is no longer configured included."""
     config = get_config()
+    # an installed integration can configure email remediators or probes of its own
+    already_configured = ({remediator.name for remediator in config.remediators}
+                          | {probe.name for probe in config.external_remediation_probes})
     for name, observable_type in (("email_remediator", F_EMAIL_DELIVERY), ("url_remediator", "url")):
         config.add_remediator_config(name, RemediatorConfig(
             name=name, display_name=f"{name} display", description="unused", observable_type=observable_type,
@@ -573,6 +576,7 @@ def test_remediation_filter_on_the_manage_page(web_client, analyst):
     assert selected == stored
 
     offered = dict(re.findall(r'<option value="([^"]*)"[^>]*>([^<]*)</option>', rows[0].split("</select>")[0]))
+    offered = {source: label for source, label in offered.items() if source not in already_configured}
     assert offered == {"Any": "Any", "email_remediator": "email_remediator display", "email_probe": "email_probe"}
 
 
