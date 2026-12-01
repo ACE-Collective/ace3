@@ -306,6 +306,7 @@
                                         id="option_{{disposition}}"
                                         name="disposition"
                                         value="{{disposition}}"
+                                        data-disposition-class="{{ disposition_class(disposition) or '' }}"
                                         autocomplete="off"
                                         {% if selectable_dispositions[disposition]['show_save_to_event'] %}
                                             onclick="showSaveToEventButton(); document.querySelector('[name=comment]').focus();"
@@ -322,6 +323,14 @@
                         <div class="col-md-8" style="display: flex; flex-direction: column;">
                             <textarea class="form-control" name="comment" style="flex: 1; resize: vertical; min-height: 300px;"></textarea>
                         </div>
+                    </div>
+                    {# a signature tuning request (docs/SIGNATURE_TUNING.md), offered for an fp-class
+                       disposition only and unchecked every time the dialog opens, so it is always a
+                       deliberate choice #}
+                    <div id="signature_tuning_request" class="form-check mt-3" style="display: none;">
+                        <input type="checkbox" class="form-check-input" id="request_signature_tuning" name="request_signature_tuning" value="1" autocomplete="off"/>
+                        <label class="form-check-label" for="request_signature_tuning">Request signature tuning</label>
+                        <div class="form-text">Queues every signature that fired on the alert for tuning, with your comment.</div>
                     </div>
                     {# more for the dialog to ask on one page (the alert page: detection verdicts) #}
                     {% block disposition_extra %}{% endblock disposition_extra %}
@@ -341,6 +350,26 @@
             </form>
         </div>
     </div>
+    <script>
+    $(function() {
+        const modal = $('#disposition_modal');
+        function syncSignatureTuning() {
+            const fp = modal.find('input[name=disposition]:checked').data('dispositionClass') === 'fp';
+            $('#signature_tuning_request').toggle(fp);
+            if (! fp) {
+                $('#request_signature_tuning').prop('checked', false);
+            }
+        }
+        modal.on('show.bs.modal', function(e) {
+            if (e.target !== this) { return; }
+            $('#request_signature_tuning').prop('checked', false);
+            syncSignatureTuning();
+        });
+        // the pages preselect a disposition as the dialog opens, without a change event
+        modal.on('shown.bs.modal', function(e) { if (e.target === this) { syncSignatureTuning(); } });
+        modal.on('change', 'input[name=disposition]', syncSignatureTuning);
+    });
+    </script>
     {% endblock disposition_modal %}
 
     {% block review_modal %}

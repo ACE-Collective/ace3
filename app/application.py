@@ -22,6 +22,7 @@ from flask_executor import Executor # XXX what is this for?
 from saq.database.pool import remove_all_sessions
 from saq.integration.integration_loader import apply_integration_hooks
 from saq.disposition import (
+    get_disposition_class,
     get_disposition_css,
     get_dispositions,
     get_selectable_dispositions,
@@ -232,6 +233,8 @@ def create_app():
             "dispositions": get_dispositions(),
             "selectable_dispositions": get_selectable_dispositions(),
             "disposition_css": get_disposition_css,
+            # the dialog offers a signature tuning request for an fp-class disposition
+            "disposition_class": get_disposition_class,
             "is_frozen_disposition": is_frozen_disposition,
         }
 

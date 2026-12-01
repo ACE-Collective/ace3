@@ -9,8 +9,9 @@ from saq.database.pool import get_db
 from saq.database.util.alert import describe_skipped, set_dispositions
 from saq.detection_verdicts.query import list_alert_detection_points
 from saq.detection_verdicts.store import VerdictNotAllowed, clear_verdict, confirm_alert, set_verdict
-from saq.disposition import DISPOSITION_CLASS_TP, get_disposition_class, is_selectable_disposition
+from saq.disposition import DISPOSITION_CLASS_FP, DISPOSITION_CLASS_TP, get_disposition_class, is_selectable_disposition
 from saq.logging import log_audit
+from saq.signature_tuning import request_tuning
 
 
 def apply_detection_verdicts(alert_uuid: str, form) -> None:
@@ -32,6 +33,24 @@ def apply_detection_verdicts(alert_uuid: str, form) -> None:
 
     if form.get("verdict_confirm"):
         confirm_alert(alert_id, current_user_auth())
+
+
+def request_signature_tuning(alert_uuids: list[str], user_comment: str | None) -> None:
+    """Queues every signature on each alert for tuning (docs/SIGNATURE_TUNING.md), after the
+    disposition committed. A failure here leaves the disposition set, so it is logged and flashed
+    rather than raised."""
+    try:
+        result = request_tuning(alert_uuids, current_user_auth(), user_comment)
+    except Exception as e:
+        logging.exception("unable to save the signature tuning request for alerts %s: %s", ",".join(alert_uuids), e,
+                          extra={"alert_uuids": alert_uuids})
+        flash("the disposition was set, but the signature tuning request was not saved (review error logs)")
+        return
+
+    message = f"queued {len(result.signatures)} signatures for tuning"
+    if result.alerts_without_detections:
+        message += "; no signatures to tune on {}".format(", ".join(result.alerts_without_detections))
+    flash(message)
 
 @analysis.route('/set_disposition', methods=['POST'])
 @require_permission('alert', 'write')
@@ -86,6 +105,12 @@ def set_disposition():
                 apply_detection_verdicts(alert_uuids[0], request.form)
             except VerdictNotAllowed as e:
                 flash(f"detection verdicts not saved: {e}")
+
+        # the checkbox is offered for an fp disposition only, and requests nothing for the alerts
+        # left alone
+        if request.form.get("request_signature_tuning") and ownership.permitted \
+                and get_disposition_class(disposition) == DISPOSITION_CLASS_FP:
+            request_signature_tuning(ownership.permitted, user_comment)
     except Exception as e:
         flash("unable to set disposition (review error logs)")
         logging.exception("unable to set disposition for {} alerts: {}".format(len(alert_uuids), e))

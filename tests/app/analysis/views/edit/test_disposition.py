@@ -1,15 +1,25 @@
+import re
+
 import pytest
 from flask import url_for
+from sqlalchemy import select
 from unittest.mock import patch
 
+from saq import signature_tuning
 from saq.configuration.config import get_config
 from saq.configuration.schema import DispositionConfig
 from saq.constants import DISPOSITION_FALSE_POSITIVE, DISPOSITION_IGNORE
 from saq.disposition import get_selectable_dispositions
-from saq.database.model import Alert, Comment, Workload
+from saq.database.model import Alert, Comment, SignatureTuningItem, SignatureTuningRequest, Workload
 from saq.database.pool import get_db
 from saq.database.util.user_management import add_user, delete_user
-from tests.saq.helpers import audit_actor_of, insert_alert, make_simulated
+from tests.saq.helpers import (
+    audit_actor_of,
+    insert_alert,
+    insert_alert_with_detections,
+    make_simulated,
+    the_error_with_traceback,
+)
 
 
 @pytest.mark.integration
@@ -472,3 +482,138 @@ def test_set_disposition_rejects_a_disposition_analysts_may_not_set(web_client, 
     html = page.get_data(as_text=True)
     assert 'id="option_GRAYWARE"' not in html
     assert 'id="option_DELIVERY"' in html
+
+
+#
+# the Request signature tuning checkbox (docs/SIGNATURE_TUNING.md)
+#
+
+TUNE_A = "aaaaaaaa-5555-4555-8555-aaaaaaaaaaaa"
+TUNE_B = "bbbbbbbb-6666-4666-8666-bbbbbbbbbbbb"
+
+
+def _tuning_requests() -> list[tuple[str, str, str | None]]:
+    """(alert uuid, signature uuid, comment) of every tuning request."""
+    db = get_db()
+    db.expire_all()
+    return sorted(db.execute(
+        select(Alert.uuid, SignatureTuningRequest.signature_uuid, SignatureTuningRequest.comment)
+        .join(Alert, Alert.id == SignatureTuningRequest.alert_id)).all())
+
+
+def _open_items() -> list[str]:
+    db = get_db()
+    db.expire_all()
+    return sorted(db.execute(select(SignatureTuningItem.signature_uuid)
+                             .where(SignatureTuningItem.active.is_(True))).scalars())
+
+
+def _tuning_alert(*signatures: str):
+    return insert_alert_with_detections(
+        [{"description": f"rule {signature}", "signature_uuid": signature} for signature in signatures])
+
+
+@pytest.mark.integration
+def test_fp_with_the_box_checked_requests_tuning_from_the_alert_page(web_client):
+    alert = _tuning_alert(TUNE_A, TUNE_B)
+
+    web_client.post(url_for("analysis.set_disposition"), data={
+        "disposition": DISPOSITION_FALSE_POSITIVE, "alert_uuid": alert.uuid, "comment": "benign updater",
+        "request_signature_tuning": "1"})
+
+    assert _tuning_requests() == [(alert.uuid, TUNE_A, "benign updater"), (alert.uuid, TUNE_B, "benign updater")]
+    assert _open_items() == [TUNE_A, TUNE_B]
+    assert _flashes(web_client) == ["disposition set for 1 alerts", "queued 2 signatures for tuning"]
+
+
+@pytest.mark.integration
+def test_fp_with_the_box_checked_requests_tuning_from_the_manage_page(web_client, other_analyst):
+    first, second = _tuning_alert(TUNE_A, TUNE_B), _tuning_alert(TUNE_B)
+    owned = _tuning_alert(TUNE_A)
+    _owned_by(owned, other_analyst.id)
+
+    web_client.post(url_for("analysis.set_disposition"), data={
+        "disposition": DISPOSITION_FALSE_POSITIVE, "alert_uuids": f"{first.uuid},{second.uuid},{owned.uuid}",
+        "request_signature_tuning": "1"})
+
+    # the alert left alone for its owner gets no request
+    assert _tuning_requests() == sorted([(first.uuid, TUNE_A, None), (first.uuid, TUNE_B, None),
+                                         (second.uuid, TUNE_B, None)])
+    assert _open_items() == [TUNE_A, TUNE_B]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("disposition, fields", [
+    ("DELIVERY", {"request_signature_tuning": "1"}),
+    (DISPOSITION_FALSE_POSITIVE, {}),
+])
+def test_no_tuning_for_a_tp_disposition_or_without_the_box(web_client, disposition, fields):
+    alert = _tuning_alert(TUNE_A)
+
+    web_client.post(url_for("analysis.set_disposition"), data={
+        "disposition": disposition, "alert_uuid": alert.uuid, **fields})
+
+    assert _tuning_requests() == []
+    assert _flashes(web_client) == ["disposition set for 1 alerts"]
+
+
+@pytest.mark.integration
+def test_an_alert_without_detections_is_named(web_client):
+    bare, flagged = _tuning_alert(), _tuning_alert(TUNE_A)
+
+    web_client.post(url_for("analysis.set_disposition"), data={
+        "disposition": DISPOSITION_FALSE_POSITIVE, "alert_uuids": f"{bare.uuid},{flagged.uuid}",
+        "request_signature_tuning": "1"})
+
+    assert _tuning_requests() == [(flagged.uuid, TUNE_A, None)]
+    assert _flashes(web_client) == [
+        "disposition set for 2 alerts", f"queued 1 signatures for tuning; no signatures to tune on {bare.uuid}"]
+
+
+@pytest.mark.integration
+def test_a_failed_tuning_request_leaves_the_disposition_set(web_client, monkeypatch, caplog):
+    alert = _tuning_alert(TUNE_A)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(signature_tuning, "_write_requests", fail)
+
+    web_client.post(url_for("analysis.set_disposition"), data={
+        "disposition": DISPOSITION_FALSE_POSITIVE, "alert_uuid": alert.uuid, "request_signature_tuning": "1"})
+
+    db = get_db()
+    db.expire_all()
+    assert db.get(Alert, alert.id).disposition == DISPOSITION_FALSE_POSITIVE
+    assert _tuning_requests() == []
+    record = the_error_with_traceback(caplog, alert_uuids=[alert.uuid])
+    assert alert.uuid in record.getMessage()
+    assert _flashes(web_client) == [
+        "disposition set for 1 alerts",
+        "the disposition was set, but the signature tuning request was not saved (review error logs)"]
+
+
+def _tuning_checkbox(html: str) -> str:
+    match = re.search(r'<input[^>]*id="request_signature_tuning"[^>]*>', html)
+    assert match is not None
+    return match.group(0)
+
+
+@pytest.mark.integration
+def test_the_box_renders_unchecked_on_the_manage_page(web_client):
+    html = web_client.get(url_for("analysis.manage")).data.decode()
+
+    assert "checked" not in _tuning_checkbox(html)
+    # the dialog shows it only for an fp-class disposition, which it reads from each option
+    assert re.search(r'value="FALSE_POSITIVE"\s+data-disposition-class="fp"', html)
+    assert re.search(r'value="DELIVERY"\s+data-disposition-class="tp"', html)
+
+
+@pytest.mark.integration
+def test_the_box_renders_unchecked_on_the_alert_page(web_client):
+    alert = _tuning_alert(TUNE_A)
+
+    html = web_client.get(url_for("analysis.index", direct=alert.uuid)).data.decode()
+
+    assert "checked" not in _tuning_checkbox(html)
+    assert re.search(r'value="FALSE_POSITIVE"\s+data-disposition-class="fp"', html)
