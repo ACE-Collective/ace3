@@ -1,10 +1,9 @@
 # Signature tuning queue
 
 > **Status: partly built.** Built: the data model, the request writing behind the disposition
-> dialog's **Request signature tuning** checkbox (every signature on each alert, on the alert page
-> and the manage page), liveness, withdrawing, and the API with its filter screen and the
-> `signature:tune` permission. Not built yet: the alert page's per-signature list and tuning status
-> in the dialog (#1382), and the **Signatures → Tuning** page (#1383).
+> dialog's **Request signature tuning** checkbox, the alert page's per-signature list with its
+> tuning status and **Withdraw** link, liveness, withdrawing, and the API with its filter screen and
+> the `signature:tune` permission. Not built yet: the **Signatures → Tuning** page (#1383).
 
 When an analyst dispositions an alert as a false positive, they can ask for the signatures that
 fired on it to be tuned. Each request goes into a work queue of signatures, listed on the
@@ -88,15 +87,26 @@ somewhere and that a signature is already being worked on:
 - with no item: nothing.
 
 A row whose open item has a request from this alert that the analyst may withdraw (*Withdrawing a
-request*) also has a **Withdraw** link. It calls the withdraw endpoint and updates the row in place,
-separately from submitting the disposition.
+request*) also has a **Withdraw** link. It calls the withdraw endpoint and updates the row in place
+(`app/static/js/signature_tuning.js`), separately from submitting the disposition. A 403, or a 409
+because the item closed meanwhile, shows the API's message in the row.
 
-The status is rendered with the page from one query over the alert's signature uuids, alongside
-the detection list the verdict section already loads (`list_alert_detection_points`). It needs no
+The status is rendered with the page (`signature_tuning_context` in `app/analysis/views/index.py`)
+by `alert_tuning_status()` in `saq/signature_tuning.py`, from the detection list the verdict section
+already loads (`list_alert_detection_points`). It runs two statements whatever the number of
+signatures: each signature's newest item, then the open items' live counts and this alert's
+requests. An alert none of whose signatures has an open item costs only the first. It needs no
 `signature:read`, since the analyst is looking at signatures on an alert they can already see.
 
-On the manage page, the bulk disposition sends only the checkbox, and each alert's request covers
-every signature on that alert. The page cannot list signatures that differ from alert to alert.
+The list sends a hidden `tune_listed` input with the form, the way the verdict section sends
+`verdict_listed`, and a `tune_signature` input per checked signature. With `tune_listed`,
+`set_disposition` requests only the checked signatures. A checked uuid with no detection on the
+alert is ignored, since only a stale page or a hand-made request sends one. With every signature
+unchecked nothing is requested, and the flash message says so.
+
+On the manage page, the bulk disposition sends only the checkbox, with no `tune_listed`, and each
+alert's request covers every signature on that alert. The page cannot list signatures that differ
+from alert to alert.
 
 The comment box stays optional. When the analyst writes a comment, it is copied onto each request
 the disposition creates, because it is the tuner's best clue to why the alert was an FP.
@@ -278,10 +288,13 @@ holding `signature:tune` can come later.
 
 - Dispositioning FP with the box checked creates one request per signature on each permitted alert
   and opens one item per signature. Alerts skipped for ownership get none.
-- On the alert page, unchecked signatures are not requested.
+- On the alert page, unchecked signatures are not requested, a checked signature that is not on the
+  alert is ignored, and unchecking every one requests nothing.
 - The alert page's signature list shows an open item's state and live count, the latest closed
-  item's state and date when none is open, and nothing for a signature never queued, from one
-  query whatever the number of signatures.
+  item's state and date when none is open, and nothing for a signature never queued, from the same
+  number of statements whatever the number of signatures.
+- The list's **Withdraw** link shows for the requester and for a holder of `signature:tune`, and
+  not for another analyst or on a closed item's request.
 - A second request for the same signature joins the open item. A request after the item closed
   opens a new one.
 - Dispositioning the same alert again does not add a second request.
