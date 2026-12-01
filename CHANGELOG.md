@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project (tries to) adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.148] - 2026-12-01
+
+- [Let the remediation filter test run beside an integration's remediators](https://github.com/ACE-Collective/ace3/pull/1379)
+- [Add a Remediation filter to the alert manage page](https://github.com/ACE-Collective/ace3/pull/1377)
+- [Factory retro 2026-11-25: hold on rule changes, true after-ship work, skill-script coverage](https://github.com/ACE-Collective/ace3/pull/1376)
+- [Rate each risk in an issue high, medium, low or none, and name its guard](https://github.com/ACE-Collective/ace3/pull/1372)
+- [Add an issue-authoring skill and a Risks section to generated issues](https://github.com/ACE-Collective/ace3/pull/1371)
+- [Keep a resumed analysis delayed until its module answers](https://github.com/ACE-Collective/ace3/pull/1370)
+- [Tell analyzers when the engine drops their delayed analysis](https://github.com/ACE-Collective/ace3/pull/1365)
+- [Report the sandbox launcher's verdict on a status fd](https://github.com/ACE-Collective/ace3/pull/1364)
+- [Tell API analyzers when their caller abandons a query](https://github.com/ACE-Collective/ace3/pull/1361)
+
 ## [3.0.147] - 2026-11-25
 
 - [Call out what site operators must do in PR descriptions](https://github.com/ACE-Collective/ace3/pull/1360)
