@@ -593,6 +593,67 @@ def test_a_failed_tuning_request_leaves_the_disposition_set(web_client, monkeypa
         "the disposition was set, but the signature tuning request was not saved (review error logs)"]
 
 
+#
+# the alert page's signature list: tune_listed, and a tune_signature per checked signature
+#
+
+TUNE_C = "cccccccc-7777-4777-8777-cccccccccccc"
+
+
+@pytest.mark.integration
+def test_only_the_checked_signatures_are_requested(web_client):
+    alert = _tuning_alert(TUNE_A, TUNE_B)
+
+    web_client.post(url_for("analysis.set_disposition"), data={
+        "disposition": DISPOSITION_FALSE_POSITIVE, "alert_uuid": alert.uuid, "request_signature_tuning": "1",
+        "tune_listed": "1", "tune_signature": [TUNE_B]})
+
+    assert _tuning_requests() == [(alert.uuid, TUNE_B, None)]
+    assert _open_items() == [TUNE_B]
+    assert _flashes(web_client) == ["disposition set for 1 alerts", "queued 1 signatures for tuning"]
+
+
+@pytest.mark.integration
+def test_a_checked_signature_that_is_not_on_the_alert_is_ignored(web_client):
+    alert = _tuning_alert(TUNE_A, TUNE_B)
+
+    web_client.post(url_for("analysis.set_disposition"), data={
+        "disposition": DISPOSITION_FALSE_POSITIVE, "alert_uuid": alert.uuid, "request_signature_tuning": "1",
+        "tune_listed": "1", "tune_signature": [TUNE_A, TUNE_C]})
+
+    assert _tuning_requests() == [(alert.uuid, TUNE_A, None)]
+    assert _open_items() == [TUNE_A]
+    assert _flashes(web_client) == ["disposition set for 1 alerts", "queued 1 signatures for tuning"]
+
+
+@pytest.mark.integration
+def test_with_every_signature_unchecked_nothing_is_requested(web_client):
+    alert = _tuning_alert(TUNE_A, TUNE_B)
+
+    web_client.post(url_for("analysis.set_disposition"), data={
+        "disposition": DISPOSITION_FALSE_POSITIVE, "alert_uuid": alert.uuid, "request_signature_tuning": "1",
+        "tune_listed": "1"})
+
+    assert _tuning_requests() == []
+    assert _open_items() == []
+    assert _flashes(web_client) == [
+        "disposition set for 1 alerts", "no signatures were checked, so none were queued for tuning"]
+
+
+@pytest.mark.integration
+def test_without_the_list_every_signature_is_requested(web_client):
+    # the manage page lists no signatures, so it sends no tune_listed; a tune_signature without it
+    # chooses nothing
+    first, second = _tuning_alert(TUNE_A, TUNE_B), _tuning_alert(TUNE_B)
+
+    web_client.post(url_for("analysis.set_disposition"), data={
+        "disposition": DISPOSITION_FALSE_POSITIVE, "alert_uuids": f"{first.uuid},{second.uuid}",
+        "request_signature_tuning": "1", "tune_signature": [TUNE_A]})
+
+    assert _tuning_requests() == sorted([(first.uuid, TUNE_A, None), (first.uuid, TUNE_B, None),
+                                         (second.uuid, TUNE_B, None)])
+
+
 def _tuning_checkbox(html: str) -> str:
     match = re.search(r'<input[^>]*id="request_signature_tuning"[^>]*>', html)
     assert match is not None
