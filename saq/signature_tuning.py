@@ -11,8 +11,9 @@ the queue is read, so no disposition writer needs a hook.
 """
 
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass, field
-from datetime import tzinfo
+from datetime import datetime, tzinfo
 from typing import Optional
 
 import pytz
@@ -123,6 +124,85 @@ def item_counts(session: Session, item_ids: list[int]) -> dict[int, ItemCounts]:
 
 
 #
+# an alert's signatures (the alert page's disposition dialog)
+#
+
+@dataclass(frozen=True)
+class AlertSignatureStatus:
+    """Where one signature stands in the queue, as the alert page's disposition dialog shows it:
+    its open item, or the last one closed."""
+    state: str
+    opened_at: datetime
+    # of an open item
+    live_requests: int = 0
+    # of a closed item
+    closed_at: Optional[datetime] = None
+    resolution_comment: Optional[str] = None
+    # the alert's own request on the open item, and whether the caller may withdraw it
+    request_id: Optional[int] = None
+    can_withdraw: bool = False
+
+    @property
+    def active(self) -> bool:
+        return self.state in ACTIVE_STATES
+
+
+def alert_tuning_status(session: Session, alert_id: int, signature_uuids: Collection[str], *,
+                        caller_user_id: Optional[int], may_write: bool,
+                        may_withdraw_any: bool) -> dict[str, AlertSignatureStatus]:
+    """The queue status of each of an alert's signatures that was ever queued, in two statements
+    whatever the number of signatures (one when none of them has an open item). may_write is
+    whether the caller holds alert:write and may_withdraw_any signature:tune, which decide
+    can_withdraw as they do for the API's request listing."""
+    if not signature_uuids:
+        return {}
+
+    # a signature has one open item at a time and a new one opens only after the last closed, so
+    # its newest item is its open one, or else the last one closed
+    newest = (select(func.max(SignatureTuningItem.id))
+              .where(SignatureTuningItem.signature_uuid.in_(signature_uuids))
+              .group_by(SignatureTuningItem.signature_uuid))
+    items = session.execute(
+        select(SignatureTuningItem.id, SignatureTuningItem.signature_uuid, SignatureTuningItem.state,
+               SignatureTuningItem.active, SignatureTuningItem.opened_at, SignatureTuningItem.closed_at,
+               SignatureTuningItem.resolution_comment)
+        .where(SignatureTuningItem.id.in_(newest))).all()
+
+    # each open item's live requests and the alert's own request, which the unique index on
+    # (item_id, alert_id, signature_uuid) makes at most one row
+    by_item = {}
+    open_ids = [item.id for item in items if item.active]
+    if open_ids:
+        own = SignatureTuningRequest.alert_id == alert_id
+        by_item = {row.item_id: row for row in session.execute(
+            select(SignatureTuningRequest.item_id,
+                   func.sum(case((live_condition(Alert), 1), else_=0)).label("live"),
+                   func.max(case((own, SignatureTuningRequest.id))).label("request_id"),
+                   func.max(case((own, SignatureTuningRequest.user_id))).label("user_id"))
+            .join(Alert, Alert.id == SignatureTuningRequest.alert_id)
+            .where(SignatureTuningRequest.item_id.in_(open_ids))
+            .group_by(SignatureTuningRequest.item_id))}
+
+    statuses = {}
+    for item in items:
+        if not item.active:
+            statuses[item.signature_uuid] = AlertSignatureStatus(
+                state=item.state, opened_at=item.opened_at, closed_at=item.closed_at,
+                resolution_comment=item.resolution_comment)
+            continue
+
+        # no row for an open item whose requests went with their deleted alerts
+        row = by_item.get(item.id)
+        request_id = row.request_id if row is not None else None
+        statuses[item.signature_uuid] = AlertSignatureStatus(
+            state=item.state, opened_at=item.opened_at, live_requests=int(row.live) if row is not None else 0,
+            request_id=request_id,
+            can_withdraw=(request_id is not None and may_write
+                          and may_withdraw(row.user_id, caller_user_id, may_withdraw_any)))
+    return statuses
+
+
+#
 # the listing's filters (saq.gui.filter_screens.SIGNATURE_TUNING_SCREEN)
 #
 
@@ -197,8 +277,8 @@ def _find_or_open_item(session: Session, signature_uuid: str, signature_family: 
     return session.execute(statement).lastrowid
 
 
-def _write_requests(session: Session, alert_uuids: list[str], user_id: Optional[int],
-                    comment: Optional[str]) -> TuningRequestResult:
+def _write_requests(session: Session, alert_uuids: list[str], user_id: Optional[int], comment: Optional[str],
+                    signature_uuids: Optional[frozenset[str]] = None) -> TuningRequestResult:
     alert_ids = dict(session.execute(select(Alert.uuid, Alert.id).where(Alert.uuid.in_(alert_uuids))).all())
 
     # every detection of every alert in one query; a signature with rows of several versions on
@@ -217,9 +297,11 @@ def _write_requests(session: Session, alert_uuids: list[str], user_id: Optional[
     result.alerts_without_detections = [uuid for uuid in alert_uuids
                                         if uuid in alert_ids and alert_ids[uuid] not in with_detections]
 
+    # a chosen signature with no detection on the alerts has no row here, so it requests nothing
     by_signature: dict[str, list[tuple]] = {}
     for (_, signature_uuid), row in latest.items():
-        by_signature.setdefault(signature_uuid, []).append(row)
+        if signature_uuids is None or signature_uuid in signature_uuids:
+            by_signature.setdefault(signature_uuid, []).append(row)
 
     # sorted, so concurrent dispositions lock the same items in the same order
     result.signatures = sorted(by_signature)
@@ -252,9 +334,11 @@ def _write_requests(session: Session, alert_uuids: list[str], user_id: Optional[
     return result
 
 
-def request_tuning(alert_uuids: list[str], auth: ApiAuthResult, comment: Optional[str] = None) -> TuningRequestResult:
-    """Requests tuning of every signature on each alert, as auth, with the disposition comment
-    copied onto each request. One transaction for all of them."""
+def request_tuning(alert_uuids: list[str], auth: ApiAuthResult, comment: Optional[str] = None,
+                   signature_uuids: Optional[Collection[str]] = None) -> TuningRequestResult:
+    """Requests tuning of every signature on each alert, or of those of signature_uuids when it is
+    given, as auth, with the disposition comment copied onto each request. One transaction for all
+    of them."""
     if not alert_uuids:
         return TuningRequestResult()
 
@@ -263,6 +347,7 @@ def request_tuning(alert_uuids: list[str], auth: ApiAuthResult, comment: Optiona
 
     result = run_private_transaction(
         _write_requests, list(alert_uuids), auth.auth_user_id, comment,
+        None if signature_uuids is None else frozenset(signature_uuids),
         description="signature tuning request", extra={"alert_uuids": list(alert_uuids)})
 
     if result.created:

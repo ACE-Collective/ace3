@@ -19,13 +19,20 @@ from saq.signature_tuning import (
     TuningConflict,
     TuningForbidden,
     TuningNotFound,
+    alert_tuning_status,
     change_state,
     item_counts,
     request_tuning,
     withdraw_request,
 )
 from saq.signatures.model import TuningState
-from tests.saq.helpers import audit_records, insert_alert_with_detections, person, write_alert_disposition
+from tests.saq.helpers import (
+    audit_records,
+    count_queries,
+    insert_alert_with_detections,
+    person,
+    write_alert_disposition,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -164,6 +171,33 @@ class TestRequesting:
         assert (result.signatures, result.alerts_without_detections) == ([SIG_A], [bare.uuid])
         assert [item.signature_uuid for item in _items()] == [SIG_A]
 
+    def test_only_the_chosen_signatures_are_requested(self, analyst_id):
+        first, second = _alert(SIG_A, SIG_B), _alert(SIG_B, SIG_C)
+
+        result = request_tuning([first.uuid, second.uuid], person(analyst_id), signature_uuids=[SIG_B])
+
+        assert (result.signatures, result.created, result.alerts_without_detections) == ([SIG_B], 2, [])
+        (item,) = _items()
+        assert item.signature_uuid == SIG_B
+        assert sorted(r.alert_id for r in _requests(item.id)) == sorted([first.id, second.id])
+
+    def test_a_chosen_signature_that_is_not_on_the_alert_is_ignored(self, analyst_id):
+        alert = _alert(SIG_A, SIG_B)
+
+        result = request_tuning([alert.uuid], person(analyst_id), signature_uuids=[SIG_A, SIG_C])
+
+        assert (result.signatures, result.created) == ([SIG_A], 1)
+        assert [item.signature_uuid for item in _items()] == [SIG_A]
+
+    def test_no_chosen_signatures_request_nothing(self, analyst_id):
+        alert = _alert(SIG_A)
+
+        result = request_tuning([alert.uuid], person(analyst_id), signature_uuids=[])
+
+        # the alert has detections, so it is not one of those with nothing to tune
+        assert (result.signatures, result.created, result.alerts_without_detections) == ([], 0, [])
+        assert _items() == []
+
     def test_no_alerts_request_nothing(self, analyst_id):
         result = request_tuning([], person(analyst_id))
 
@@ -222,6 +256,122 @@ class TestLiveness:
         # and live again when it goes back to FP
         write_alert_disposition(alert, "FALSE_POSITIVE")
         assert item_counts(get_db(), [item.id])[item.id].live_requests == 2
+
+
+def _status(alert: Alert, *signatures: str, caller: int | None = None, may_write: bool = True,
+            may_withdraw_any: bool = False):
+    return alert_tuning_status(get_db(), alert.id, list(signatures), caller_user_id=caller, may_write=may_write,
+                               may_withdraw_any=may_withdraw_any)
+
+
+class TestAlertStatus:
+    """What the alert page's disposition dialog shows of each signature on the alert."""
+
+    def test_an_open_item_has_its_state_live_count_and_opening_time(self, analyst_id):
+        alert, second, third = _alert(SIG_A), _alert(SIG_A), _alert(SIG_A)
+        request_tuning([alert.uuid, second.uuid, third.uuid], person(analyst_id))
+        write_alert_disposition(third, "DELIVERY")
+        (item,) = _items(SIG_A)
+
+        status = _status(alert, SIG_A)[SIG_A]
+
+        assert (status.state, status.active, status.live_requests) == ("open", True, 2)
+        assert status.opened_at == item.opened_at
+        assert (status.closed_at, status.resolution_comment) == (None, None)
+
+    def test_an_item_in_progress_is_still_the_signatures_status(self, analyst_id):
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        (item,) = _items(SIG_A)
+        change_state(item.id, "in_progress", person(analyst_id))
+
+        status = _status(alert, SIG_A)[SIG_A]
+
+        assert (status.state, status.active, status.live_requests) == ("in_progress", True, 1)
+
+    def test_the_latest_closed_item_when_none_is_open(self, analyst_id):
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        change_state(_items(SIG_A)[0].id, "declined", person(analyst_id), comment="working as intended")
+        request_tuning([alert.uuid], person(analyst_id))
+        change_state(_items(SIG_A)[1].id, "tuned", person(analyst_id), comment="narrowed the string")
+        _, latest = _items(SIG_A)
+
+        status = _status(alert, SIG_A, caller=analyst_id, may_withdraw_any=True)[SIG_A]
+
+        assert (status.state, status.active, status.resolution_comment) == ("tuned", False, "narrowed the string")
+        assert status.closed_at == latest.closed_at
+        # a closed item's requests are its history: none to count as live, none to withdraw
+        assert (status.live_requests, status.request_id, status.can_withdraw) == (0, None, False)
+
+    def test_an_open_item_comes_before_an_earlier_closed_one(self, analyst_id):
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        change_state(_items(SIG_A)[0].id, "tuned", person(analyst_id), comment="narrowed the string")
+        request_tuning([alert.uuid], person(analyst_id))
+
+        status = _status(alert, SIG_A)[SIG_A]
+
+        assert (status.state, status.live_requests, status.closed_at, status.resolution_comment) == (
+            "open", 1, None, None)
+
+    def test_a_signature_never_queued_has_no_status(self, analyst_id):
+        alert = _alert(SIG_A, SIG_B)
+        request_tuning([alert.uuid], person(analyst_id), signature_uuids=[SIG_A])
+
+        assert sorted(_status(alert, SIG_A, SIG_B)) == [SIG_A]
+        assert _status(alert) == {}
+
+    def test_the_statement_count_does_not_grow_with_the_signatures(self, analyst_id):
+        many = [f"{number:08d}-4444-4444-8444-444444444444" for number in range(20)]
+        one, twenty = _alert(SIG_A), _alert(*many)
+        request_tuning([one.uuid, twenty.uuid], person(analyst_id))
+
+        with count_queries() as for_one:
+            assert len(_status(one, SIG_A)) == 1
+        with count_queries() as for_twenty:
+            assert len(_status(twenty, *many)) == 20
+
+        assert len(for_one) == len(for_twenty)
+
+    @pytest.mark.parametrize("requester, may_write, may_withdraw_any, expected", [
+        ("caller", True, False, True),
+        ("other", True, False, False),
+        ("other", True, True, True),
+        # withdrawing needs alert:write, whoever asks
+        ("caller", False, False, False),
+        ("other", False, True, False),
+    ])
+    def test_who_may_withdraw_the_alerts_request(self, analyst_id, other_analyst_id, requester, may_write,
+                                                 may_withdraw_any, expected):
+        alert = _alert(SIG_A)
+        auth = person(analyst_id) if requester == "caller" else person(other_analyst_id, "tuning_other")
+        request_tuning([alert.uuid], auth)
+        (item,) = _items(SIG_A)
+
+        status = _status(alert, SIG_A, caller=analyst_id, may_write=may_write,
+                         may_withdraw_any=may_withdraw_any)[SIG_A]
+
+        assert (status.request_id, status.can_withdraw) == (_request_id(item.id, alert), expected)
+
+    def test_another_alerts_request_is_not_this_alerts_to_withdraw(self, analyst_id):
+        alert, other = _alert(SIG_A), _alert(SIG_A)
+        request_tuning([other.uuid], person(analyst_id))
+
+        status = _status(alert, SIG_A, caller=analyst_id, may_withdraw_any=True)[SIG_A]
+
+        assert (status.state, status.live_requests, status.request_id, status.can_withdraw) == ("open", 1, None, False)
+
+
+    def test_an_open_item_whose_requests_went_with_their_alerts(self, analyst_id):
+        alert, other = _alert(SIG_A), _alert(SIG_A)
+        request_tuning([other.uuid], person(analyst_id))
+        with private_transaction() as session:
+            session.execute(Alert.__table__.delete().where(Alert.id == other.id))
+
+        status = _status(alert, SIG_A, caller=analyst_id, may_withdraw_any=True)[SIG_A]
+
+        assert (status.state, status.live_requests, status.request_id, status.can_withdraw) == ("open", 0, None, False)
 
 
 class TestStates:
