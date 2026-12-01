@@ -1,9 +1,9 @@
 # Signature tuning queue
 
-> **Status: partly built.** Built: the data model, the request writing behind the disposition
-> dialog's **Request signature tuning** checkbox, the alert page's per-signature list with its
-> tuning status and **Withdraw** link, liveness, withdrawing, and the API with its filter screen and
-> the `signature:tune` permission. Not built yet: the **Signatures → Tuning** page (#1383).
+> **Status: built.** The data model, the request writing behind the disposition dialog's
+> **Request signature tuning** checkbox, the alert page's per-signature list with its tuning status
+> and **Withdraw** link, liveness, withdrawing, the API with its filter screen and the
+> `signature:tune` permission, and the **Signatures → Tuning** page.
 
 When an analyst dispositions an alert as a false positive, they can ask for the signatures that
 fired on it to be tuned. Each request goes into a work queue of signatures, listed on the
@@ -282,11 +282,27 @@ The consumer works the queue like this:
 
 **Signatures → Tuning** (`app/signatures/views/tuning.py`, a tile on the Signatures hub) is a
 `filter_list_page.js` shell over `GET /items` and the `signature_tuning` filter screen, built like
-`app/signatures/views/samples.py`. Each row shows the signature, family, state, live
-and total requests, and last requested time. Opening a row lists its requests, with a link to each
-alert, and a **Withdraw** button on each request whose `can_withdraw` is true. Withdrawing is the
-page's only action. The consumer changes states through the API, and state buttons for a human
-holding `signature:tune` can come later.
+`app/signatures/views/samples.py`. Its script is `app/static/js/signatures_tuning.js`. Each row
+shows the signature, family, state, live and total requests and last requested time, and for a
+closed item when it closed, the version it was tuned at and the comment.
+
+With no filter the page lists what the API does, the open and in-progress items with a live
+request. A user new to the page gets two saved filters as quick filters
+(`DEFAULT_SIGNATURE_TUNING_SAVED_FILTERS` in `aceapi_v2/saved_filters/service.py`): **Closed**, the
+tuned and declined items, and **All**, every item in any state.
+
+Selecting a signature opens its requests over the item's counts: each request's alert, linked to
+its page, the version, the requester, when it was made, the comment and whether it is live, and a
+**Withdraw** button on each request whose `can_withdraw` is true. Withdrawing calls
+`DELETE /requests/{id}`, shows the item as the API returns it and reloads the list. A refusal shows
+the API's message over the requests. Reading requests needs `alert:read`, so a user without it
+gets the counts and a note saying so, and the page does not ask the API for the list.
+
+Comments, resolution comments and versions are placed as text (`textContent`), never as markup.
+Withdrawing is the page's only action. The consumer changes states through the API, and state
+buttons for a human holding `signature:tune` can come later.
+
+The list controller asks for `{api}/`, so `GET /items/` answers like `GET /items`.
 
 ## Tests
 
@@ -316,3 +332,11 @@ holding `signature:tune` can come later.
 - Permissions: `signature:read` can list but not change state, and `signature:tune` can change
   state. Listing requests without `alert:read` is refused, and requests on alerts outside the
   node's scope are not listed.
+- The Signatures hub shows the Tuning tile to a holder of `signature:read`, and the page refuses
+  anyone else through the blueprint's gate. The page renders and seeds its default saved filters
+  once, and each of them lists what its name says.
+- The page's script runs in node over a fake page (`tests/app/signatures/tuning_page_harness.js`),
+  since the suite drives no browser: a row and an opened item show the item's fields, **Withdraw**
+  is offered only where `can_withdraw` is true, a withdrawal deletes the request and shows the
+  item the API returns, a refusal shows the API's message, a user without `alert:read` gets the
+  counts and the note with no call for the list, and markup in a comment stays text.
