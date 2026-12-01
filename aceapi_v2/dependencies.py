@@ -155,6 +155,22 @@ def require_permission(major: str, minor: str, auth_dependency: Callable | None 
     return permission_dependency
 
 
+async def _permission_halves(session: AsyncSession, auth: ApiAuthResult, major: str, minor: str) -> tuple[bool, bool]:
+    """(the account allows it, the key's scope allows it), session-only pairs aside.
+
+    Effective permission is the intersection of the user's permissions and the key's scope.
+    user_has_permission_async is unchanged, so group/user DENY is fully preserved; the key
+    scope is a pure AND-narrowing on top. Config keys have no user to intersect with, so
+    their scope decides alone (a None scope is the deprecated legacy bypass). Both halves are
+    evaluated so that a refusal can name each one that fails."""
+    account_allows = (
+        auth.auth_type != API_AUTH_TYPE_USER
+        or await user_has_permission_async(session, auth.auth_user_id, major, minor)
+    )
+    scope_allows = auth.key_scope is None or key_scope_allows(auth.key_scope, major, minor)
+    return account_allows, scope_allows
+
+
 async def check_permission(session: AsyncSession, auth: ApiAuthResult, major: str, minor: str) -> None:
     """Raise 403 unless the caller holds the permission. require_permission() for a route whose
     permission is only known once the request is read (a saved filter's screen, for instance).
@@ -170,16 +186,7 @@ async def check_permission(session: AsyncSession, auth: ApiAuthResult, major: st
         raise HTTPException(
             status_code=403, detail=f"{major}:{minor} is only available in the GUI, never to an API key")
 
-    # Effective permission is the intersection of the user's permissions and the key's scope.
-    # user_has_permission_async is unchanged, so group/user DENY is fully preserved; the key
-    # scope is a pure AND-narrowing on top. Config keys have no user to intersect with, so
-    # their scope decides alone (a None scope is the deprecated legacy bypass). Both halves are
-    # evaluated so that the refusal can name each one that fails.
-    account_allows = (
-        auth.auth_type != API_AUTH_TYPE_USER
-        or await user_has_permission_async(session, auth.auth_user_id, major, minor)
-    )
-    scope_allows = auth.key_scope is None or key_scope_allows(auth.key_scope, major, minor)
+    account_allows, scope_allows = await _permission_halves(session, auth, major, minor)
     if account_allows and scope_allows:
         return
 
@@ -214,12 +221,13 @@ async def _refusal_detail(
             "an administrator has to add it to the key")
 
 
-async def _holds(session: AsyncSession, auth: ApiAuthResult, major: str, minor: str) -> bool:
-    try:
-        await check_permission(session, auth, major, minor)
-    except HTTPException:
+async def holds_permission(session: AsyncSession, auth: ApiAuthResult, major: str, minor: str) -> bool:
+    """Whether the caller holds the permission, for a route whose answer depends on it rather than
+    being refused without it. Not holding it is an answer, not a refusal, so nothing is logged."""
+    if (major, minor) in SESSION_ONLY_PAIRS and auth.credential != API_CREDENTIAL_SESSION:
         return False
-    return True
+    account_allows, scope_allows = await _permission_halves(session, auth, major, minor)
+    return account_allows and scope_allows
 
 
 def require_screen_permission(screen_name: Callable[..., Awaitable[Optional[str]]]) -> Callable:
@@ -245,7 +253,7 @@ def require_screen_permission(screen_name: Callable[..., Awaitable[Optional[str]
             return auth
 
         for permission in sorted({s.permission for s in FILTER_SCREENS.values()}):
-            if await _holds(session, auth, *permission):
+            if await holds_permission(session, auth, *permission):
                 return auth
 
         raise HTTPException(status_code=403, detail="Permission denied")
