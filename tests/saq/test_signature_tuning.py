@@ -354,6 +354,20 @@ class TestAlertStatus:
 
         assert (status.request_id, status.can_withdraw) == (_request_id(item.id, alert), expected)
 
+    def test_each_alerts_request_is_judged_by_its_own_requester(self, analyst_id, other_analyst_id):
+        mine, theirs = _alert(SIG_A), _alert(SIG_A)
+        request_tuning([mine.uuid], person(analyst_id))
+        request_tuning([theirs.uuid], person(other_analyst_id, "tuning_other"))
+        (item,) = _items(SIG_A)
+
+        def withdrawable(alert):
+            status = _status(alert, SIG_A, caller=analyst_id)[SIG_A]
+            return status.request_id, status.can_withdraw
+
+        # both alerts are checked so that taking either requester for the whole item fails one
+        assert withdrawable(mine) == (_request_id(item.id, mine), True)
+        assert withdrawable(theirs) == (_request_id(item.id, theirs), False)
+
     def test_another_alerts_request_is_not_this_alerts_to_withdraw(self, analyst_id):
         alert, other = _alert(SIG_A), _alert(SIG_A)
         request_tuning([other.uuid], person(analyst_id))
