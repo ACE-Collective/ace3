@@ -3,7 +3,8 @@
 Like /admin, the area renders pages and nothing else: the Yara QA Results page is a shell whose
 script gets everything from /api/v2/signatures/yara-qa (covered by tests/aceapi_v2/yara_qa/), and
 the Samples pages are shells over /api/v2/svs/samples and the Validations pages over
-/api/v2/svs/yara/validations (tests/aceapi_v2/svs/). These tests assert
+/api/v2/svs/yara/validations (tests/aceapi_v2/svs/), and the Tuning page over
+/api/v2/signatures/tuning (tests/aceapi_v2/signature_tuning/). These tests assert
 that boundary, and the signature:read gate on the area and its nav link.
 """
 
@@ -12,6 +13,7 @@ from flask import url_for
 from sqlalchemy import select
 
 from aceapi_v2.svs.yara.validations.service import report_path
+from app.signatures.views.hub import SIGNATURE_MODULES
 from saq.constants import QUEUE_DEFAULT
 from saq.database.model import SavedFilter, User
 from saq.database.pool import get_db
@@ -327,6 +329,77 @@ class TestValidationsPages:
         assert _saved_filter_names(signature_reader, "svs_samples") == []
 
 
+class TestTuningPage:
+    def test_hub_shows_the_tuning_card(self, app, signature_reader):
+        with app.test_client() as client:
+            _login(client, signature_reader)
+            hub = client.get(url_for("signatures.signatures_hub")).data
+            assert b"<h5 class=\"card-title\">Tuning</h5>" in hub
+            assert url_for("signatures.tuning").encode() in hub
+            assert (b"Signatures analysts asked to have tuned after dispositioning alerts as false positives, "
+                    b"and what became of each request.") in hub
+
+    def test_the_card_follows_its_own_permission(self, app, signature_reader, monkeypatch):
+        # nobody without signature:read reaches the hub, so the card's own gate is shown by naming a
+        # permission the reader lacks
+        card = next(module for module in SIGNATURE_MODULES if module["endpoint"] == "signatures.tuning")
+        assert (card["major"], card["minor"]) == ("signature", "read")
+        monkeypatch.setitem(card, "minor", "tune")
+        with app.test_client() as client:
+            _login(client, signature_reader)
+            hub = client.get(url_for("signatures.signatures_hub")).data
+            assert b"<h5 class=\"card-title\">Tuning</h5>" not in hub
+            assert b"<h5 class=\"card-title\">Samples</h5>" in hub
+
+    def test_page_is_a_shell_over_the_tuning_api(self, app, signature_reader):
+        with app.test_client() as client:
+            _login(client, signature_reader)
+            page = client.get(url_for("signatures.tuning"))
+            assert page.status_code == 200
+            assert b'data-api="/api/v2/signatures/tuning"' in page.data
+            assert b'data-screen="signature_tuning"' in page.data
+            assert b'data-tz="UTC"' in page.data
+            assert f'data-alert-url="{url_for("analysis.index")}"'.encode() in page.data
+            assert b'id="tuning_requests_modal"' in page.data
+
+    def test_page_is_a_filter_list_page_with_saved_filters(self, app, signature_reader):
+        with app.test_client() as client:
+            _login(client, signature_reader)
+            page = client.get(url_for("signatures.tuning")).data
+            # the order matters: each script uses the ones before it
+            positions = [page.index(script) for script in (b"js/ace_api.js", b"js/saved_filters.js",
+                                                             b"js/filter_list_page.js", b"js/signatures_tuning.js")]
+            assert positions == sorted(positions)
+            assert b'id="save_filter_modal"' in page
+            assert b'id="manage_filters_modal"' in page
+
+    def test_the_request_list_follows_alert_read(self, app, signature_reader):
+        with app.test_client() as client:
+            _login(client, signature_reader)
+            assert b'data-can-read-alerts="false"' in client.get(url_for("signatures.tuning")).data
+
+        _make_user("sig_alert_reader", [("signature", "read"), ("alert", "read")])
+        try:
+            with app.test_client() as client:
+                _login(client, "sig_alert_reader")
+                assert b'data-can-read-alerts="true"' in client.get(url_for("signatures.tuning")).data
+        finally:
+            delete_user("sig_alert_reader")
+
+    def test_page_seeds_the_default_saved_filters_once(self, app, signature_reader):
+        assert _saved_filter_names(signature_reader, "signature_tuning") == []
+        with app.test_client() as client:
+            _login(client, signature_reader)
+            client.get(url_for("signatures.tuning"))
+            assert _saved_filter_names(signature_reader, "signature_tuning") == ["All", "Closed"]
+
+            client.get(url_for("signatures.tuning"))
+            assert _saved_filter_names(signature_reader, "signature_tuning") == ["All", "Closed"]
+
+        # each screen seeds its own defaults
+        assert _saved_filter_names(signature_reader, "svs_samples") == []
+
+
 class TestSignaturesAreaGate:
     def test_without_signature_read_the_area_is_closed(self, app):
         _make_user("sig_none", [("alert", "read")])
@@ -335,7 +408,7 @@ class TestSignaturesAreaGate:
                 _login(client, "sig_none")
                 assert client.get(url_for("signatures.signatures_hub")).status_code == 403
                 assert client.get(url_for("signatures.yara_qa")).status_code == 403
-                for page_url in _sample_pages() + _validation_pages():
+                for page_url in _sample_pages() + _validation_pages() + (url_for("signatures.tuning"),):
                     assert client.get(page_url).status_code == 403, page_url
 
                 # the nav link is gated too, so it is absent on a page they can load
@@ -350,5 +423,5 @@ class TestSignaturesAreaGate:
         assert hub.status_code == 200
         assert SIGNATURES_NAV_LINK in hub.data
         assert web_client.get(url_for("signatures.yara_qa")).status_code == 200
-        for page_url in _sample_pages() + _validation_pages():
+        for page_url in _sample_pages() + _validation_pages() + (url_for("signatures.tuning"),):
             assert web_client.get(page_url).status_code == 200, page_url

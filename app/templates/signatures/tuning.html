@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% from "saved_filters/_modals.html" import saved_filter_modals %}
+
+{# The page is a shell over /api/v2/signatures/tuning (static/js/signatures_tuning.js). #}
+{% block page_content %}
+<div id="tuning_page"
+     data-api="/api/v2/signatures/tuning"
+     data-screen="{{ tuning_screen }}"
+     data-alert-url="{{ url_for('analysis.index') }}"
+     data-tz="{{ current_user.timezone or 'UTC' }}"
+     data-can-read-alerts="{{ 'true' if has_permission('alert', 'read') else 'false' }}">
+    <h2 class="mb-1">Tuning</h2>
+    <p class="text-muted mb-3">
+        Signatures analysts asked to have tuned after dispositioning alerts as false positives, and what became of
+        each request. With no filters, the list is the queue: the open and in-progress signatures that still have a
+        live request, one whose alert is still a false positive. Select a signature to see its requests.
+    </p>
+
+    <div id="tuning_list"></div>
+</div>
+
+{{ saved_filter_modals() }}
+{% endblock %}
+
+{% block custom_modals %}
+<div class="modal fade" id="tuning_requests_modal" tabindex="-1" aria-labelledby="tuning_requests_title" aria-hidden="true">
+    <div class="modal-dialog modal-xl">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title" id="tuning_requests_title">Tuning requests</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body" id="tuning_requests_body"></div>
+        </div>
+    </div>
+</div>
+{% endblock custom_modals %}
+
+{% block scripts %}
+{{ super() }}
+<script src="{{ url_for('static', filename='js/ace_api.js') }}"></script>
+<script src="{{ url_for('static', filename='js/saved_filters.js') }}"></script>
+<script src="{{ url_for('static', filename='js/filter_list_page.js') }}"></script>
+<script src="{{ url_for('static', filename='js/signatures_tuning.js') }}"></script>
+{% endblock %}
