@@ -88,8 +88,10 @@ somewhere and that a signature is already being worked on:
 
 A row whose open item has a request from this alert that the analyst may withdraw (*Withdrawing a
 request*) also has a **Withdraw** link. It calls the withdraw endpoint and updates the row in place
-(`app/static/js/signature_tuning.js`), separately from submitting the disposition. A 403, or a 409
-because the item closed meanwhile, shows the API's message in the row.
+(`app/static/js/signature_tuning.js`), separately from submitting the disposition. It also unchecks
+the row, so that **Save** does not request the signature again unless the analyst checks it again.
+A 403, or a 409 because the item closed meanwhile, shows the API's message in the row and leaves it
+checked.
 
 The status is rendered with the page (`signature_tuning_context` in `app/analysis/views/index.py`)
 by `alert_tuning_status()` in `saq/signature_tuning.py`, from the detection list the verdict section

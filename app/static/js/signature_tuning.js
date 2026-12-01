@@ -4,9 +4,9 @@
 // Each row of the list (templates/analysis/index.html) shows where one of the alert's signatures
 // stands in the tuning queue. A row whose open item has a request from this alert that the
 // analyst may withdraw has a link carrying the request's id in data-tuning-withdraw. Clicking it
-// calls DELETE /api/v2/signatures/tuning/requests/{id} and rewrites the row from the item the API
-// returns, without submitting the dialog. A refusal (403, or 409 when the item closed meanwhile)
-// shows the API's message in the row.
+// calls DELETE /api/v2/signatures/tuning/requests/{id}, rewrites the row from the item the API
+// returns and unchecks it, without submitting the dialog. A refusal (403, or 409 when the item
+// closed meanwhile) shows the API's message in the row.
 
 (function() {
     "use strict";
@@ -48,6 +48,8 @@
                     row.title = item.resolution_comment;
                 }
                 link.remove();
+                // Save requests every checked row, so a row left checked would request it again
+                row.querySelector("input[name=tune_signature]").checked = false;
             })
             .catch(function(e) { error.textContent = "not withdrawn: " + e.message; });
     }
