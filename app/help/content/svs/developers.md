@@ -137,11 +137,11 @@ Three properties hold across all of this, and most bugs come from breaking one o
 | `aceapi_v2/svs/` | One package per resource (`alerts`, `catalog`, `coverage`, `expectations`, `ignores`, `runs`, `samples`, `test_hosts`, `worklist`, `yara/validations`), each with `router.py`, `service.py` and `schemas.py`, plus `preconditions.py`. |
 | `aceapi_v2/common/listing.py` | Keyset listings, cursors, `settled()` and the NDJSON/CSV exports. |
 | `app/svs/` | The SVS area's Flask views: `runs.py`, `tests.py`, `coverage.py`, `worklist.py`, `test_hosts.py`, `tabs.py`, `access.py`. |
-| `app/signatures/` | The Signatures hub, Samples, Validations and Yara QA Results views. |
+| `app/signatures/` | The Signatures hub, Samples, Validations, Yara QA Results and Tuning views. |
 | `app/templates/svs/`, `app/templates/signatures/` | The page shells. |
 | `app/templates/analysis/_svs_alert_banner.html`, `_svs_status.html` | The alert page banner and the status text used in the manage list. |
 | `app/static/js/svs_*.js` | `svs_runs.js`, `svs_run.js`, `svs_tests.js`, `svs_coverage.js`, `svs_worklist.js`, `svs_test_hosts.js`, `svs_alert.js`, `svs_nav.js`. |
-| `app/static/js/signatures_*.js` | `signatures_samples.js`, `signatures_validations.js`, `signatures_yara_qa.js`. |
+| `app/static/js/signatures_*.js` | `signatures_samples.js`, `signatures_validations.js`, `signatures_yara_qa.js`, `signatures_tuning.js`. |
 | `app/static/js/filter_list_page.js` | The generic filtered, sorted, paged list every SVS screen is built on. |
 | `app/static/js/detection_verdicts.js` | The verdict chips on the alert page. |
 | `app/help/` | The Documentation area that serves these guides. |
@@ -433,7 +433,7 @@ Each package follows the repository's API convention:
 
 ## The GUI
 
-SVS has two homes. The **SVS** area (`app/svs/`, blueprint `svs`, mounted at `/ace/svs`) holds the Runs, Tests, Coverage, Worklist and Test hosts tabs, starting at [Runs](/ace/svs/runs). The **Signatures** area (`app/signatures/`) holds [Samples](/ace/signatures/samples) and [Validations](/ace/signatures/validations) as cards next to Yara QA Results, gated by `signature:read` like the rest of that hub.
+SVS has two homes. The **SVS** area (`app/svs/`, blueprint `svs`, mounted at `/ace/svs`) holds the Runs, Tests, Coverage, Worklist and Test hosts tabs, starting at [Runs](/ace/svs/runs). The **Signatures** area (`app/signatures/`) holds [Samples](/ace/signatures/samples) and [Validations](/ace/signatures/validations) as cards next to Yara QA Results and Tuning, gated by `signature:read` like the rest of that hub.
 
 Every page is a shell. The Flask view renders a template with `data-` attributes (the API path, the filter screen, default filters, URL templates, what the user may do), and the page's script reads everything from the API with the session cookie. The views never query SVS data themselves; `tests/app/svs/test_svs_smoke.py` asserts that the area serves only GET pages and that each page names its API.
 

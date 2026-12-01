@@ -201,8 +201,9 @@ engineer can keep or remove each one. The [User's guide](users.md) covers it.
 
 ### Signatures
 
-[Signatures](/ace/signatures/) is the hub for YARA-related screens: *Yara QA Results*, *Samples* and
-*Validations*. Opening it needs `signature:read`.
+[Signatures](/ace/signatures/) is the hub for the signature screens. *Yara QA Results*, *Samples* and
+*Validations* are about YARA rules. *Tuning* covers every kind of signature. Opening the hub needs
+`signature:read`.
 
 ![The Signatures hub](images/signatures-hub.png)
 
@@ -220,6 +221,10 @@ couldn't run, for example because CI asked about a commit that wasn't pushed yet
 engineers open a report from here or from the link CI posts on their PR.
 
 ![The Validations list](images/validations-list.png)
+
+[Tuning](/ace/signatures/tuning) lists the signatures analysts asked to have tuned after they
+dispositioned an alert as a false positive, and what became of each request. Select a signature to
+see the requests behind it.
 
 ## Day-to-day triage
 
