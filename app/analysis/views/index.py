@@ -46,6 +46,7 @@ from saq.modules.email.lure import build_lure_urls
 from saq.modules.phishkit_chain import build_crawl_chains
 from saq.modules.util.observable_modifier import build_modifier_rule_matches
 from saq.permissions.logic import user_has_permission
+from saq.signature_tuning import AlertSignatureStatus, alert_tuning_status
 from saq.remediation.coverage import get_remediation_coverage
 from saq.remediation.external.database import get_external_checks_for_alert
 from saq.remediation.external.events import summarize_alert_checks
@@ -494,14 +495,14 @@ def _detection_label(node) -> str:
     return module_display_name(node)
 
 
-def detection_verdict_context(alert) -> dict:
+def detection_verdict_context(alert, rows: list[dict]) -> dict:
     """What the alert page needs to show detection verdicts (docs/SVS.md, Part 1): the content
     hash of each detection in the tree, which the verdict chips are keyed on, and the detections
-    the disposition dialog lists when a TP alert has several signatures. The chips themselves are
-    filled from GET /api/v2/alerts/{uuid}/detection-points by static/js/detection_verdicts.js."""
+    the disposition dialog lists when a TP alert has several signatures. rows are the alert's
+    list_alert_detection_points(). The chips themselves are filled from
+    GET /api/v2/alerts/{uuid}/detection-points by static/js/detection_verdicts.js."""
     labels = {detection_content_hash(node_identity(node), dp): _detection_label(node)
               for node, dp in alert.root_analysis.detection_points_by_node()}
-    rows = list_alert_detection_points(alert.id)
     signature_count = len({row["signature_uuid"] for row in rows})
 
     return {
@@ -519,6 +520,40 @@ def detection_verdict_context(alert) -> dict:
         "selectable_disposition_classes": {
             name: get_disposition_class(name) for name in get_selectable_dispositions()},
     }
+
+
+def _tuning_status_text(status: AlertSignatureStatus) -> str:
+    """A signature's tuning status as the dialog's list words it; static/js/signature_tuning.js
+    words the item a withdrawal returns the same way."""
+    state = status.state.replace("_", " ")
+    if not status.active:
+        return f"{state} {status.closed_at:%Y-%m-%d %H:%M:%S} UTC"
+    requests = "1 live request" if status.live_requests == 1 else f"{status.live_requests} live requests"
+    return f"{state} · {requests} · opened {status.opened_at:%Y-%m-%d %H:%M:%S} UTC"
+
+
+def signature_tuning_context(alert, rows: list[dict]) -> dict:
+    """The signatures the disposition dialog lists under Request signature tuning
+    (docs/SIGNATURE_TUNING.md, *The disposition dialog*): one per signature on the alert, described
+    by its first detection, with where it stands in the tuning queue. rows are the alert's
+    list_alert_detection_points(). Nothing here needs signature:read: these are signatures on an
+    alert the analyst is already looking at."""
+    signatures: dict[str, dict] = {}
+    for row in rows:
+        signatures.setdefault(row["signature_uuid"], row)
+    if not signatures:
+        return {"tuning_signatures": []}
+
+    statuses = alert_tuning_status(
+        get_db(), alert.id, list(signatures), caller_user_id=current_user.id,
+        may_write=user_has_permission(current_user.id, "alert", "write"),
+        may_withdraw_any=user_has_permission(current_user.id, "signature", "tune"))
+
+    return {"tuning_signatures": [
+        {"uuid": signature_uuid, "family": row["signature_family"], "description": row["description"],
+         "status": statuses.get(signature_uuid),
+         "status_text": _tuning_status_text(statuses[signature_uuid]) if signature_uuid in statuses else ""}
+        for signature_uuid, row in signatures.items()]}
 
 
 def svs_alert_context(alert) -> dict:
@@ -801,6 +836,9 @@ def index():
         if delta.from_cache_hit
     }
 
+    # the disposition dialog lists these twice: the detection verdicts and the signatures to tune
+    detection_rows = list_alert_detection_points(alert.id)
+
     return render_template(
         'analysis/index.html',
         alert=alert,
@@ -855,6 +893,7 @@ def index():
         lure_url_uuids=lure_url_uuids,
         modifier_rule_matches=modifier_rule_matches,
         **alert_action_context(alert),
-        **detection_verdict_context(alert),
+        **detection_verdict_context(alert, detection_rows),
+        **signature_tuning_context(alert, detection_rows),
         **svs_alert_context(alert),
     )

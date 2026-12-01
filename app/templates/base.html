@@ -330,9 +330,10 @@
                     <div id="signature_tuning_request" class="form-check mt-3" style="display: none;">
                         <input type="checkbox" class="form-check-input" id="request_signature_tuning" name="request_signature_tuning" value="1" autocomplete="off"/>
                         <label class="form-check-label" for="request_signature_tuning">Request signature tuning</label>
-                        <div class="form-text">Queues every signature that fired on the alert for tuning, with your comment.</div>
+                        <div class="form-text">{% block signature_tuning_help %}Queues every signature that fired on the alert for tuning, with your comment.{% endblock signature_tuning_help %}</div>
                     </div>
-                    {# more for the dialog to ask on one page (the alert page: detection verdicts) #}
+                    {# more for the dialog to ask on one page (the alert page: the signatures to
+                       tune, and detection verdicts) #}
                     {% block disposition_extra %}{% endblock disposition_extra %}
                     {# what Save will change, and the confirmation for alerts other analysts own;
                        filled in by static/js/selection_guard.js when the dialog opens #}
@@ -359,15 +360,19 @@
             if (! fp) {
                 $('#request_signature_tuning').prop('checked', false);
             }
+            // the signatures to choose from, on the page that lists them (analysis/index.html)
+            $('#signature_tuning_list').toggle($('#request_signature_tuning').prop('checked'));
         }
         modal.on('show.bs.modal', function(e) {
             if (e.target !== this) { return; }
             $('#request_signature_tuning').prop('checked', false);
+            // every listed signature starts checked each time, like the box starts unchecked
+            modal.find('input[name=tune_signature]').prop('checked', true);
             syncSignatureTuning();
         });
         // the pages preselect a disposition as the dialog opens, without a change event
         modal.on('shown.bs.modal', function(e) { if (e.target === this) { syncSignatureTuning(); } });
-        modal.on('change', 'input[name=disposition]', syncSignatureTuning);
+        modal.on('change', 'input[name=disposition], #request_signature_tuning', syncSignatureTuning);
     });
     </script>
     {% endblock disposition_modal %}
