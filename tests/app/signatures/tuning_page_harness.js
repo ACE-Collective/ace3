@@ -1,8 +1,9 @@
 // Runs the Signatures -> Tuning page's script in node, for test_tuning_page_script.py.
 //
 // It loads the real app/static/js/ace_api.js and signatures_tuning.js over a fake page: just
-// enough of the DOM for the script to build its nodes, a FilterListPage that records what the
-// page gave it, and a fetch that answers from the scenario. The scenario is JSON on stdin:
+// enough of the DOM for the script to build its nodes, an element for each id in the page's
+// template (app/templates/signatures/tuning.html), a FilterListPage that records what the page
+// gave it, and a fetch that answers from the scenario. The scenario is JSON on stdin:
 //
 //     {"dataset": {...},                // the page element's data attributes
 //      "item": {...},                   // the list row that is opened
@@ -18,7 +19,9 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 
-const STATIC = path.join(__dirname, "..", "..", "..", "app", "static", "js");
+const APP = path.join(__dirname, "..", "..", "..", "app");
+const STATIC = path.join(APP, "static", "js");
+const TEMPLATE = path.join(APP, "templates", "signatures", "tuning.html");
 const scenario = JSON.parse(fs.readFileSync(0, "utf8"));
 
 class Node {
@@ -121,11 +124,22 @@ function button_named(text) {
     return function(element) { return element.tagName === "BUTTON" && element.textContent === text; };
 }
 
+// The page has the elements the template gives an id, and no others. An id the script looks up
+// that the template does not have is null here, as it is in the browser.
 const elements = {};
-["tuning_page", "tuning_list", "tuning_requests_modal", "tuning_requests_title", "tuning_requests_body"].forEach(function(id) {
-    elements[id] = new Element("div");
-});
-elements.tuning_page.dataset = scenario.dataset;
+for (const match of fs.readFileSync(TEMPLATE, "utf8").matchAll(/\sid="([^"]+)"/g)) {
+    elements[match[1]] = new Element("div");
+}
+
+// an element the harness reads; a run on a template without it says which one is missing
+function page_element(id) {
+    if (!elements[id]) {
+        throw new Error(TEMPLATE + " has no element with id " + id);
+    }
+    return elements[id];
+}
+
+page_element("tuning_page").dataset = scenario.dataset;
 
 const ready = [];
 const calls = [];
@@ -137,7 +151,11 @@ globalThis.document = {
     getElementById: function(id) { return elements[id] || null; },
     addEventListener: function(type, listener) { ready.push(listener); },
 };
-globalThis.bootstrap = {Modal: {getOrCreateInstance: function() {
+globalThis.bootstrap = {Modal: {getOrCreateInstance: function(element) {
+    // bootstrap shows nothing for an element the page does not have
+    if (!(element instanceof Element)) {
+        throw new Error("the page asked for a modal on " + element);
+    }
     return {show: function() { shown.modal = true; }};
 }}};
 globalThis.FilterListPage = {create: function(options) {
@@ -168,7 +186,7 @@ globalThis.fetch = function(url, options) {
 });
 ready.forEach(function(listener) { listener(); });
 
-const body = elements.tuning_requests_body;
+const body = page_element("tuning_requests_body");
 
 function request_rows() {
     return body.find(tagged("TBODY")).flatMap(function(tbody) { return tbody.find(tagged("TR")); });
@@ -205,9 +223,10 @@ function report() {
     shown.list.columns.forEach(function(column) { row[column.label] = text_of(column.render(scenario.item)); });
 
     return {
-        list: {api: shown.list.api, screen: shown.list.screen, tz: shown.list.tz, exports: shown.list.exports, row: row},
+        list: {api: shown.list.api, screen: shown.list.screen, tz: shown.list.tz, exports: shown.list.exports, row: row,
+               root_is_list: shown.list.root === page_element("tuning_list")},
         modal_shown: shown.modal,
-        title: elements.tuning_requests_title.textContent,
+        title: page_element("tuning_requests_title").textContent,
         summary: summary,
         requests: request_rows().map(function(tr) {
             const links = tr.find(tagged("A"));

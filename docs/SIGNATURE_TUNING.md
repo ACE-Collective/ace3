@@ -339,4 +339,6 @@ The list controller asks for `{api}/`, so `GET /items/` answers like `GET /items
   since the suite drives no browser: a row and an opened item show the item's fields, **Withdraw**
   is offered only where `can_withdraw` is true, a withdrawal deletes the request and shows the
   item the API returns, a refusal shows the API's message, a user without `alert:read` gets the
-  counts and the note with no call for the list, and markup in a comment stays text.
+  counts and the note with no call for the list, and markup in a comment stays text. The fake
+  page has an element for each id in the page's template and no others, so a run fails when the
+  script looks up an id the template does not have.

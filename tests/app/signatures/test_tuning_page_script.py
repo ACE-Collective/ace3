@@ -75,6 +75,8 @@ class TestList:
 
         assert (shown["api"], shown["screen"], shown["tz"]) == ("/signatures/tuning/items", "signature_tuning", "UTC")
         assert shown["exports"] == ["csv", "ndjson"]
+        # the list is drawn in the element the template gives the id tuning_list
+        assert shown["root_is_list"] is True
 
     def test_a_row_shows_an_open_item(self):
         assert _run()["list"]["row"] == {
