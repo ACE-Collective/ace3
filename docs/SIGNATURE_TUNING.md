@@ -68,10 +68,11 @@ which shows only when the selected disposition is in the FP class (`disposition_
 It starts unchecked every time the dialog opens, so a request is always the analyst's deliberate
 choice and a reflexive bulk FP queues nothing.
 
-The checkbox follows the configuration, not a hard-coded `FALSE_POSITIVE`. The alert page already
-renders the class of each selectable disposition for the verdict section
-(`selectable_disposition_classes`, `app/analysis/views/index.py`, read by
-`app/static/js/detection_verdicts.js`). The manage page renders the same map.
+The checkbox follows the configuration, not a hard-coded `FALSE_POSITIVE`. The modal is in
+`base.html`, so the alert page and the manage page render the same one. Each disposition option
+carries its class in a `data-disposition-class` attribute, filled by the `disposition_class`
+template global (`saq.disposition.get_disposition_class`, registered in `app/application.py`). The
+dialog's script reads that attribute.
 
 On the alert page, checking it shows the alert's signatures, one row per `signature_uuid` with its
 family and the description of one of its detections, all checked by default. The analyst unchecks
