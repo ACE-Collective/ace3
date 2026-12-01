@@ -6,7 +6,7 @@ import threading
 from datetime import datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import insert, select, text
 
 from saq.database.model import Alert, DetectionPoint, SignatureTuningItem, SignatureTuningRequest, User
 from saq.database.pool import get_db
@@ -333,6 +333,29 @@ class TestAlertStatus:
             assert len(_status(twenty, *many)) == 20
 
         assert len(for_one) == len(for_twenty)
+
+    def test_the_rows_read_do_not_grow_with_the_items_table(self, analyst_id):
+        """The alert page runs this on every view, and nothing deletes from the items table."""
+        others = 500
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        with private_transaction() as session:
+            session.execute(insert(SignatureTuningItem), [
+                {"signature_uuid": f"{number:08d}-5555-4555-8555-555555555555", "state": "tuned"}
+                for number in range(others)])
+        db = get_db()
+        # the optimizer plans by the table's size, which InnoDB samples only in the background
+        db.execute(text("ANALYZE TABLE signature_tuning_items")).all()
+
+        def rows_read() -> int:
+            # this session's handler counters: every row the server read from a table or an index
+            return sum(int(value) for _, value in db.execute(text("SHOW SESSION STATUS LIKE 'Handler_read%'")))
+
+        before = rows_read()
+        assert _status(alert, SIG_A)[SIG_A].state == "open"
+
+        # a scan reads every other signature's item
+        assert rows_read() - before < others
 
     @pytest.mark.parametrize("requester, may_write, may_withdraw_any, expected", [
         ("caller", True, False, True),

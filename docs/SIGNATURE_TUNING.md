@@ -95,7 +95,9 @@ The status is rendered with the page (`signature_tuning_context` in `app/analysi
 by `alert_tuning_status()` in `saq/signature_tuning.py`, from the detection list the verdict section
 already loads (`list_alert_detection_points`). It runs two statements whatever the number of
 signatures: each signature's newest item, then the open items' live counts and this alert's
-requests. An alert none of whose signatures has an open item costs only the first. It needs no
+requests. An alert none of whose signatures has an open item costs only the first. The first joins
+the items to their newest ids, which reads each by primary key. `id IN (SELECT max(id) ...)` would
+scan the table, which nothing deletes from. It needs no
 `signature:read`, since the analyst is looking at signatures on an alert they can already see.
 
 The list sends a hidden `tune_listed` input with the form, the way the verdict section sends
@@ -292,7 +294,8 @@ holding `signature:tune` can come later.
   alert is ignored, and unchecking every one requests nothing.
 - The alert page's signature list shows an open item's state and live count, the latest closed
   item's state and date when none is open, and nothing for a signature never queued, from the same
-  number of statements whatever the number of signatures.
+  number of statements whatever the number of signatures, without reading the other signatures'
+  items.
 - The list's **Withdraw** link shows for the requester and for a holder of `signature:tune`, and
   not for another analyst or on a closed item's request.
 - A second request for the same signature joins the open item. A request after the item closed

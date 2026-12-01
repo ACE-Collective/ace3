@@ -159,14 +159,15 @@ def alert_tuning_status(session: Session, alert_id: int, signature_uuids: Collec
 
     # a signature has one open item at a time and a new one opens only after the last closed, so
     # its newest item is its open one, or else the last one closed
-    newest = (select(func.max(SignatureTuningItem.id))
+    newest = (select(func.max(SignatureTuningItem.id).label("id"))
               .where(SignatureTuningItem.signature_uuid.in_(signature_uuids))
-              .group_by(SignatureTuningItem.signature_uuid))
+              .group_by(SignatureTuningItem.signature_uuid)).subquery()
+    # a join, because MySQL scans every item to probe an IN subquery that has an aggregate
     items = session.execute(
         select(SignatureTuningItem.id, SignatureTuningItem.signature_uuid, SignatureTuningItem.state,
                SignatureTuningItem.active, SignatureTuningItem.opened_at, SignatureTuningItem.closed_at,
                SignatureTuningItem.resolution_comment)
-        .where(SignatureTuningItem.id.in_(newest))).all()
+        .join(newest, newest.c.id == SignatureTuningItem.id)).all()
 
     # each open item's live requests and the alert's own request, which the unique index on
     # (item_id, alert_id, signature_uuid) makes at most one row
