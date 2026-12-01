@@ -35,12 +35,19 @@ def apply_detection_verdicts(alert_uuid: str, form) -> None:
         confirm_alert(alert_id, current_user_auth())
 
 
-def request_signature_tuning(alert_uuids: list[str], user_comment: str | None) -> None:
-    """Queues every signature on each alert for tuning (docs/SIGNATURE_TUNING.md), after the
-    disposition committed. A failure here leaves the disposition set, so it is logged and flashed
-    rather than raised."""
+def request_signature_tuning(alert_uuids: list[str], user_comment: str | None, form) -> None:
+    """Queues the alerts' signatures for tuning (docs/SIGNATURE_TUNING.md), after the disposition
+    committed: the ones the analyst left checked in the alert page's list (templates/analysis/index.html),
+    or every signature on each alert when the dialog listed none (tune_listed is absent), as on the
+    manage page. A failure here leaves the disposition set, so it is logged and flashed rather
+    than raised."""
+    checked = form.getlist("tune_signature") if form.get("tune_listed") else None
+    if checked is not None and not checked:
+        flash("no signatures were checked, so none were queued for tuning")
+        return
+
     try:
-        result = request_tuning(alert_uuids, current_user_auth(), user_comment)
+        result = request_tuning(alert_uuids, current_user_auth(), user_comment, signature_uuids=checked)
     except Exception as e:
         logging.exception("unable to save the signature tuning request for alerts %s: %s", ",".join(alert_uuids), e,
                           extra={"alert_uuids": alert_uuids})
@@ -110,7 +117,7 @@ def set_disposition():
         # left alone
         if request.form.get("request_signature_tuning") and ownership.permitted \
                 and get_disposition_class(disposition) == DISPOSITION_CLASS_FP:
-            request_signature_tuning(ownership.permitted, user_comment)
+            request_signature_tuning(ownership.permitted, user_comment, request.form)
     except Exception as e:
         flash("unable to set disposition (review error logs)")
         logging.exception("unable to set disposition for {} alerts: {}".format(len(alert_uuids), e))
