@@ -12,11 +12,11 @@ the queue is read, so no disposition writer needs a hook.
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, tzinfo
+from datetime import tzinfo
 from typing import Optional
 
 import pytz
-from sqlalchemy import and_, case, delete, exists, false, func, literal, or_, select, true
+from sqlalchemy import case, delete, exists, func, literal, select, true
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
@@ -31,9 +31,9 @@ from saq.database.model import (
 )
 from saq.database.private_session import run_private_transaction
 from saq.detection_verdicts.effective import disposition_class_lists
+from saq.gui.filter_conditions import date_range_condition, inverse, merge_entries
 from saq.logging import log_audit
 from saq.signatures.model import TuningState
-from saq.util.relative_time import parse_date_range
 
 ACTIVE_STATES = (TuningState.OPEN, TuningState.IN_PROGRESS)
 FINAL_STATES = (TuningState.TUNED, TuningState.DECLINED)
@@ -132,15 +132,6 @@ def default_listing_conditions() -> list[ColumnElement[bool]]:
     return [SignatureTuningItem.active.is_(True), has_live_requests()]
 
 
-def _date_range(column, values: list[str], tz: tzinfo) -> ColumnElement[bool]:
-    now = datetime.now(pytz.utc)
-    conditions = []
-    for value in values:
-        start, end = parse_date_range(value, now=now, tz=tz)
-        conditions.append(and_(column >= start, column <= end))
-    return or_(*conditions)
-
-
 def _bool(condition: ColumnElement[bool], values: list[str]) -> ColumnElement[bool]:
     if values == ["true"]:
         return condition
@@ -161,18 +152,13 @@ def item_filter_condition(entry: dict, tz: tzinfo = pytz.utc) -> ColumnElement[b
     elif name == "Has Live Requests":
         condition = _bool(has_live_requests(), values)
     elif name == "Last Requested":
-        condition = _date_range(SignatureTuningItem.last_requested_at, values, tz)
+        condition = date_range_condition(SignatureTuningItem.last_requested_at, values, tz)
     elif name == "Closed":
-        condition = _date_range(SignatureTuningItem.closed_at, values, tz)
+        condition = date_range_condition(SignatureTuningItem.closed_at, values, tz)
     else:
         raise ValueError(f"unknown signature tuning filter {name!r}")
 
-    if not entry.get("inverted"):
-        return condition
-
-    # NOT of a comparison with NULL is NULL, which would drop the rows whose value is NULL (a
-    # family nobody knew, an item still open) from both a filter and its inverse
-    return case((condition, false()), else_=true())
+    return inverse(condition) if entry.get("inverted") else condition
 
 
 def item_filter_conditions(entries: list[dict], tz: tzinfo = pytz.utc) -> list[ColumnElement[bool]]:
@@ -182,12 +168,7 @@ def item_filter_conditions(entries: list[dict], tz: tzinfo = pytz.utc) -> list[C
     if not entries:
         return default_listing_conditions()
 
-    merged: dict[tuple[str, bool], list[str]] = {}
-    for entry in entries:
-        merged.setdefault((entry["name"], bool(entry.get("inverted"))), []).extend(entry["values"])
-
-    return [item_filter_condition({"name": name, "inverted": inverted, "values": values}, tz)
-            for (name, inverted), values in merged.items()]
+    return [item_filter_condition(entry, tz) for entry in merge_entries(entries)]
 
 
 #
