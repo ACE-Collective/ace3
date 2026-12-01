@@ -200,6 +200,8 @@ def execute_global_db_setup(database_reset_information: Optional[DatabaseResetIn
         cursor.execute("DELETE FROM cas_objects")
         cursor.execute("DELETE FROM yara_qa_matches")
         cursor.execute("DELETE FROM yara_qa_signatures")
+        # its requests go with it, and with their alerts
+        cursor.execute("DELETE FROM signature_tuning_items")
         cursor.execute("DELETE FROM svs_yara_captures")
         cursor.execute("DELETE FROM svs_sample_retirements")
         cursor.execute("DELETE FROM svs_sample_deletions")

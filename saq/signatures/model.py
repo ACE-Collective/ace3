@@ -33,6 +33,15 @@ class SignatureType(StrEnum):
     BUILTIN = "builtin"
 
 
+class TuningState(StrEnum):
+    """The state of a signature's item in the tuning queue (docs/SIGNATURE_TUNING.md, *Item states*),
+    stored in signature_tuning_items.state."""
+    OPEN = "open"
+    IN_PROGRESS = "in_progress"
+    TUNED = "tuned"
+    DECLINED = "declined"
+
+
 @dataclass(frozen=True)
 class Signature:
     """A single detection signature as it exists in a rule repository."""

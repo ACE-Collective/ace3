@@ -26,6 +26,7 @@ from saq.gui.filter_entry import (
     REMEDIATION_FILTER_OPTIONS,
     SAMPLE_BOOL_OPTIONS,
     SIGNATURE_FAMILIES,
+    TUNING_STATES,
     WORKLIST_KINDS,
     WORKLIST_RESOLUTIONS,
     WORKLIST_STATUSES,
@@ -35,6 +36,7 @@ from saq.gui.filter_entry import (
     FilterEntryBase,
     RemediationFilterEntry,
     SampleFilterEntry,
+    SignatureTuningFilterEntry,
     CatalogTestFilterEntry,
     CoverageFilterEntry,
     CoverageHistoryFilterEntry,
@@ -47,6 +49,7 @@ from saq.gui.filter_names import (
     FILE_COLLECTION_FILTER_SLUGS,
     FILTER_SLUGS,
     REMEDIATION_FILTER_SLUGS,
+    SIGNATURE_TUNING_FILTER_SLUGS,
     SVS_COVERAGE_FILTER_SLUGS,
     SVS_COVERAGE_HISTORY_FILTER_SLUGS,
     SVS_RUN_FILTER_SLUGS,
@@ -284,6 +287,23 @@ SVS_WORKLIST_SCREEN = FilterScreen(
     ),
 )
 
+# the signature tuning queue (GET /api/v2/signatures/tuning/items, docs/SIGNATURE_TUNING.md); part of
+# the Signatures area, so it is read with signature:read
+SIGNATURE_TUNING_SCREEN = FilterScreen(
+    name="signature_tuning",
+    entry_model=SignatureTuningFilterEntry,
+    slugs=SIGNATURE_TUNING_FILTER_SLUGS,
+    permission=("signature", "read"),
+    fields=(
+        FilterField("Signature", FilterFieldKind.TEXT),
+        FilterField("Family", FilterFieldKind.MULTI, SIGNATURE_FAMILIES),
+        FilterField("State", FilterFieldKind.MULTI, TUNING_STATES),
+        FilterField("Has Live Requests", FilterFieldKind.BOOL, SAMPLE_BOOL_OPTIONS),
+        FilterField("Last Requested", FilterFieldKind.DATE_RANGE),
+        FilterField("Closed", FilterFieldKind.DATE_RANGE),
+    ),
+)
+
 # the remediations the remediation service works through, and their history (GET
 # /api/v2/remediation/remediations, the Remediations page)
 REMEDIATIONS_SCREEN = FilterScreen(
@@ -333,6 +353,7 @@ FILTER_SCREENS: dict[str, FilterScreen] = {
     SVS_COVERAGE_SCREEN.name: SVS_COVERAGE_SCREEN,
     SVS_COVERAGE_HISTORY_SCREEN.name: SVS_COVERAGE_HISTORY_SCREEN,
     SVS_WORKLIST_SCREEN.name: SVS_WORKLIST_SCREEN,
+    SIGNATURE_TUNING_SCREEN.name: SIGNATURE_TUNING_SCREEN,
     REMEDIATIONS_SCREEN.name: REMEDIATIONS_SCREEN,
     FILE_COLLECTIONS_SCREEN.name: FILE_COLLECTIONS_SCREEN,
 }

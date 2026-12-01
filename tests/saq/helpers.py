@@ -698,13 +698,19 @@ def insert_alert_with_detections(detections: list[dict], disposition: Union[str,
 
     alert = load_alert(root.uuid)
     if disposition is not None:
-        db = get_db()
-        db.execute(Alert.__table__.update().where(Alert.id == alert.id).values(disposition=disposition))
-        db.commit()
-        db.expire_all()
+        write_alert_disposition(alert, disposition)
+        get_db().expire_all()
         alert = load_alert(root.uuid)
 
     return alert
+
+
+def write_alert_disposition(alert: Alert, disposition: str) -> None:
+    """Writes the alert row's disposition and nothing else: none of what set_dispositions() does
+    (ownership, workload, audit), for a test that only needs the disposition to have changed."""
+    db = get_db()
+    db.execute(Alert.__table__.update().where(Alert.id == alert.id).values(disposition=disposition))
+    db.commit()
 
 def insert_alert_with_email_targets(targets=(), *, ace=None, checks=None, undelivered=None) -> Alert:
     """Creates and syncs an alert with the given email_delivery targets and the remediation rows

@@ -25,6 +25,7 @@ from aceapi_v2.remediation.router import router as remediation_router
 from aceapi_v2.saved_filters.router import router as saved_filters_router
 from aceapi_v2.search.router import router as search_router
 from aceapi_v2.secrets.router import router as secrets_router
+from aceapi_v2.signature_tuning.router import router as signature_tuning_router
 from aceapi_v2.svs.alerts.router import router as svs_alerts_router
 from aceapi_v2.svs.catalog.router import repositories_router as svs_catalog_repositories_router
 from aceapi_v2.svs.catalog.router import router as svs_tests_router
@@ -86,6 +87,7 @@ def create_app() -> FastAPI:
     app.include_router(svs_coverage_router, prefix="/svs/coverage", tags=["svs"])
     app.include_router(svs_worklist_router, prefix="/svs/worklist", tags=["svs"])
     app.include_router(yara_qa_router, prefix="/signatures/yara-qa", tags=["signatures"])
+    app.include_router(signature_tuning_router, prefix="/signatures/tuning", tags=["signatures"])
     app.include_router(threat_types_router, prefix="/threat-types", tags=["threats"])
     app.include_router(threats_router, prefix="/threats", tags=["threats"])
     app.include_router(users_router, prefix="/users", tags=["users"])

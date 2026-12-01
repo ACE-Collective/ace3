@@ -1,0 +1,395 @@
+"""The signature tuning queue's reads and writes (saq/signature_tuning.py, docs/SIGNATURE_TUNING.md)."""
+
+import hashlib
+import logging
+import threading
+from datetime import datetime, timedelta
+
+import pytest
+from sqlalchemy import select
+
+from saq.database.model import Alert, DetectionPoint, SignatureTuningItem, SignatureTuningRequest, User
+from saq.database.pool import get_db
+from saq.database.private_session import private_transaction
+from saq.database.util.user_management import add_user, delete_user
+from saq.signature_tuning import (
+    ALL_REQUESTS_WITHDRAWN,
+    TRANSITIONS,
+    InvalidTuningChange,
+    TuningConflict,
+    TuningForbidden,
+    TuningNotFound,
+    change_state,
+    item_counts,
+    request_tuning,
+    withdraw_request,
+)
+from saq.signatures.model import TuningState
+from tests.saq.helpers import audit_records, insert_alert_with_detections, person, write_alert_disposition
+
+pytestmark = pytest.mark.integration
+
+SIG_A = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+SIG_B = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"
+SIG_C = "cccccccc-3333-4333-8333-cccccccccccc"
+
+
+@pytest.fixture
+def analyst_id() -> int:
+    return get_db().execute(select(User.id).where(User.username == "unittest")).scalar_one()
+
+
+@pytest.fixture
+def other_analyst_id():
+    user = add_user("tuning_other", "tuning_other@localhost", "Other", "password")
+    yield user.id
+    delete_user("tuning_other")
+
+
+def _alert(*signatures: str, disposition: str = "FALSE_POSITIVE") -> Alert:
+    return insert_alert_with_detections(
+        [{"description": f"rule {signature}", "signature_uuid": signature} for signature in signatures],
+        disposition=disposition)
+
+
+
+def _items(signature_uuid: str | None = None) -> list[SignatureTuningItem]:
+    db = get_db()
+    db.expire_all()
+    statement = select(SignatureTuningItem).order_by(SignatureTuningItem.id)
+    if signature_uuid is not None:
+        statement = statement.where(SignatureTuningItem.signature_uuid == signature_uuid)
+    return list(db.execute(statement).scalars())
+
+
+def _requests(item_id: int) -> list[SignatureTuningRequest]:
+    db = get_db()
+    db.expire_all()
+    return list(db.execute(select(SignatureTuningRequest).where(SignatureTuningRequest.item_id == item_id)
+                           .order_by(SignatureTuningRequest.id)).scalars())
+
+
+def _request_id(item_id: int, alert: Alert) -> int:
+    return get_db().execute(select(SignatureTuningRequest.id).where(
+        SignatureTuningRequest.item_id == item_id, SignatureTuningRequest.alert_id == alert.id)).scalar_one()
+
+
+class TestRequesting:
+    def test_one_request_per_signature_on_each_alert_and_one_item_per_signature(self, analyst_id):
+        first = _alert(SIG_A, SIG_B)
+        second = _alert(SIG_B)
+
+        result = request_tuning([first.uuid, second.uuid], person(analyst_id), "noisy rule\r\nagain  ")
+
+        assert (result.signatures, result.created, result.alerts_without_detections) == ([SIG_A, SIG_B], 3, [])
+        (item_a,) = _items(SIG_A)
+        (item_b,) = _items(SIG_B)
+        assert (item_a.state, item_a.active, item_a.signature_family) == ("open", True, None)
+        assert [(r.alert_id, r.user_id, r.comment) for r in _requests(item_a.id)] == [
+            (first.id, analyst_id, "noisy rule\nagain")]
+        assert sorted(r.alert_id for r in _requests(item_b.id)) == sorted([first.id, second.id])
+
+    def test_a_request_records_the_signature_version_that_fired(self, analyst_id):
+        alert = _alert(SIG_A)
+
+        request_tuning([alert.uuid], person(analyst_id))
+
+        (item,) = _items(SIG_A)
+        (fired,) = get_db().execute(select(DetectionPoint.signature_version)
+                                    .where(DetectionPoint.alert_id == alert.id)).scalars()
+        assert [r.signature_version for r in _requests(item.id)] == [fired]
+
+    def test_a_signature_with_several_versions_on_an_alert_takes_the_newest(self, analyst_id):
+        alert = _alert(SIG_A)
+        db = get_db()
+        now = datetime.now().replace(microsecond=0)
+        for version, inserted in (("v-new", now + timedelta(hours=1)), ("v-old", now - timedelta(hours=1))):
+            db.add(DetectionPoint(alert_id=alert.id, description=f"rule at {version}", signature_uuid=SIG_A,
+                                  signature_version=version, signature_family="yara",
+                                  content_hash=hashlib.sha256(version.encode()).hexdigest(), insert_date=inserted))
+        db.commit()
+
+        request_tuning([alert.uuid], person(analyst_id))
+
+        (item,) = _items(SIG_A)
+        assert [r.signature_version for r in _requests(item.id)] == ["v-new"]
+        # the family of the newest detection
+        assert item.signature_family == "yara"
+
+    def test_a_second_request_joins_the_open_item_and_moves_it(self, analyst_id):
+        first, second = _alert(SIG_A), _alert(SIG_A)
+        request_tuning([first.uuid], person(analyst_id))
+        (before,) = _items(SIG_A)
+        requested_at, updated_at = before.last_requested_at, before.updated_at
+
+        request_tuning([second.uuid], person(analyst_id))
+
+        (after,) = _items(SIG_A)
+        assert after.id == before.id
+        assert len(_requests(after.id)) == 2
+        assert after.last_requested_at > requested_at
+        assert after.updated_at > updated_at
+
+    def test_dispositioning_the_same_alert_again_adds_nothing(self, analyst_id):
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        (before,) = _items(SIG_A)
+        requested_at, updated_at = before.last_requested_at, before.updated_at
+
+        result = request_tuning([alert.uuid], person(analyst_id))
+
+        (after,) = _items(SIG_A)
+        assert result.created == 0
+        assert len(_requests(after.id)) == 1
+        assert (after.last_requested_at, after.updated_at) == (requested_at, updated_at)
+
+    def test_a_request_after_the_item_closed_opens_a_new_one(self, analyst_id):
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        (closed,) = _items(SIG_A)
+        change_state(closed.id, "tuned", person(analyst_id), version="abc123")
+
+        request_tuning([alert.uuid], person(analyst_id))
+
+        old, new = _items(SIG_A)
+        assert (old.id, old.state, old.active, len(_requests(old.id))) == (closed.id, "tuned", None, 1)
+        assert (new.state, new.active, len(_requests(new.id))) == ("open", True, 1)
+
+    def test_an_alert_without_detections_requests_nothing(self, analyst_id):
+        bare = _alert()
+        flagged = _alert(SIG_A)
+
+        result = request_tuning([bare.uuid, flagged.uuid], person(analyst_id))
+
+        assert (result.signatures, result.alerts_without_detections) == ([SIG_A], [bare.uuid])
+        assert [item.signature_uuid for item in _items()] == [SIG_A]
+
+    def test_no_alerts_request_nothing(self, analyst_id):
+        result = request_tuning([], person(analyst_id))
+
+        assert (result.signatures, result.created) == ([], 0)
+        assert _items() == []
+
+    def test_requests_are_audited_with_the_requester(self, analyst_id, caplog):
+        caplog.set_level(logging.INFO)
+        alert = _alert(SIG_A, SIG_B)
+
+        request_tuning([alert.uuid], person(analyst_id))
+
+        (record,) = audit_records(caplog, "requested tuning")
+        assert (record.alert_uuids, record.signature_uuids, record.actor_user_id) == (
+            [alert.uuid], [SIG_A, SIG_B], analyst_id)
+
+    def test_concurrent_requests_over_the_same_signatures_open_one_item_each(self, analyst_id):
+        # read here: a thread loading an attribute of the test thread's session would share its connection
+        alerts = [_alert(SIG_A, SIG_B, SIG_C).uuid for _ in range(6)]
+        barrier = threading.Barrier(2, timeout=30)
+        errors: list[BaseException] = []
+
+        def request(chosen):
+            try:
+                barrier.wait()
+                request_tuning(chosen, person(analyst_id))
+            except BaseException as e:  # handed to the test thread, which asserts on it
+                errors.append(e)
+
+        threads = [threading.Thread(target=request, args=(alerts[:4],)),
+                   threading.Thread(target=request, args=(list(reversed(alerts[2:])),))]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            # bounded: each thread runs one transaction, retried a few times at most
+            thread.join(timeout=60)
+
+        assert not any(thread.is_alive() for thread in threads)
+        assert errors == []
+        for signature in (SIG_A, SIG_B, SIG_C):
+            (item,) = _items(signature)
+            assert len(_requests(item.id)) == 6
+
+
+class TestLiveness:
+    def test_a_request_goes_dead_when_its_alert_is_no_longer_fp(self, analyst_id):
+        alert, other = _alert(SIG_A), _alert(SIG_A)
+        request_tuning([alert.uuid, other.uuid], person(analyst_id))
+        (item,) = _items(SIG_A)
+
+        write_alert_disposition(alert, "DELIVERY")
+
+        counts = item_counts(get_db(), [item.id])[item.id]
+        assert (counts.live_requests, counts.total_requests) == (1, 2)
+
+        # and live again when it goes back to FP
+        write_alert_disposition(alert, "FALSE_POSITIVE")
+        assert item_counts(get_db(), [item.id])[item.id].live_requests == 2
+
+
+class TestStates:
+    ALL = [state.value for state in TuningState]
+
+    @pytest.mark.parametrize("start, target", [
+        (start, target) for start in ("open", "in_progress") for target in sorted(TRANSITIONS[start])])
+    def test_each_allowed_transition(self, analyst_id, caplog, start, target):
+        caplog.set_level(logging.INFO)
+        _alert_with_item = _alert(SIG_A)
+        request_tuning([_alert_with_item.uuid], person(analyst_id))
+        (item,) = _items(SIG_A)
+        if start == "in_progress":
+            change_state(item.id, "in_progress", person(analyst_id))
+
+        change_state(item.id, target, person(analyst_id))
+
+        (item,) = _items(SIG_A)
+        closed = target in ("tuned", "declined")
+        assert (item.state, item.active, item.closed_at is not None) == (target, None if closed else True, closed)
+        assert item.closed_by_user_id == (analyst_id if closed else None)
+        assert [(r.old_state, r.new_state) for r in audit_records(caplog, "changed signature tuning item")][-1] == (
+            start, target)
+
+    @pytest.mark.parametrize("start, target", [
+        ("open", "open"), ("in_progress", "in_progress"),
+        *[(final, target) for final in ("tuned", "declined") for target in ("open", "in_progress", "tuned", "declined")],
+    ])
+    def test_every_other_transition_conflicts(self, analyst_id, start, target):
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        (item,) = _items(SIG_A)
+        if start != "open":
+            change_state(item.id, start, person(analyst_id))
+
+        with pytest.raises(TuningConflict):
+            change_state(item.id, target, person(analyst_id))
+
+        assert _items(SIG_A)[0].state == start
+
+    def test_tuning_records_the_version_and_comment(self, analyst_id):
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        (item,) = _items(SIG_A)
+
+        change_state(item.id, "tuned", person(analyst_id), comment=" narrowed the string ", version="0123abcd")
+
+        (item,) = _items(SIG_A)
+        assert (item.resolution_version, item.resolution_comment) == ("0123abcd", "narrowed the string")
+
+    @pytest.mark.parametrize("state, fields", [
+        ("in_progress", {"comment": "starting"}),
+        ("open", {"comment": "giving it back"}),
+        ("declined", {"version": "0123abcd"}),
+        ("unknown", {}),
+    ])
+    def test_a_comment_or_version_where_none_is_recorded_is_refused(self, analyst_id, state, fields):
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        (item,) = _items(SIG_A)
+
+        with pytest.raises(InvalidTuningChange):
+            change_state(item.id, state, person(analyst_id), **fields)
+
+        assert _items(SIG_A)[0].state == "open"
+
+    def test_an_unknown_item(self, analyst_id):
+        with pytest.raises(TuningNotFound):
+            change_state(987654, "tuned", person(analyst_id))
+
+
+class TestWithdrawing:
+    @pytest.fixture
+    def item(self, analyst_id, other_analyst_id):
+        """An open item with a request by the unittest analyst and one by another."""
+        mine, theirs = _alert(SIG_A), _alert(SIG_A)
+        request_tuning([mine.uuid], person(analyst_id))
+        request_tuning([theirs.uuid], person(other_analyst_id, "tuning_other"))
+        (item,) = _items(SIG_A)
+        return item, mine, theirs
+
+    def test_the_requester_withdraws_their_own_request(self, analyst_id, item, caplog):
+        caplog.set_level(logging.INFO)
+        item, mine, theirs = item
+        updated_at = item.updated_at
+
+        withdrawal = withdraw_request(_request_id(item.id, mine), person(analyst_id), may_withdraw_any=False,
+                                      locations=None)
+
+        (after,) = _items(SIG_A)
+        assert [r.alert_id for r in _requests(item.id)] == [theirs.id]
+        assert (after.state, withdrawal.closed) == ("open", False)
+        assert after.updated_at > updated_at
+        (record,) = audit_records(caplog, "withdrew signature tuning request")
+        assert (record.alert_uuid, record.requester_user_id, record.actor_user_id) == (mine.uuid, analyst_id, analyst_id)
+
+    def test_another_analysts_request_is_refused(self, analyst_id, item):
+        item, _, theirs = item
+
+        with pytest.raises(TuningForbidden):
+            withdraw_request(_request_id(item.id, theirs), person(analyst_id), may_withdraw_any=False, locations=None)
+
+        assert len(_requests(item.id)) == 2
+
+    def test_a_holder_of_signature_tune_withdraws_anyones(self, analyst_id, other_analyst_id, item, caplog):
+        caplog.set_level(logging.INFO)
+        item, _, theirs = item
+
+        withdraw_request(_request_id(item.id, theirs), person(analyst_id), may_withdraw_any=True, locations=None)
+
+        assert len(_requests(item.id)) == 1
+        (record,) = audit_records(caplog, "withdrew signature tuning request")
+        assert (record.requester_user_id, record.actor_user_id) == (other_analyst_id, analyst_id)
+
+    def test_a_request_whose_user_was_deleted_needs_signature_tune(self, analyst_id):
+        alert = _alert(SIG_A)
+        ghost = add_user("tuning_ghost", "tuning_ghost@localhost", "Ghost", "password")
+        request_tuning([alert.uuid], person(ghost.id, "tuning_ghost"))
+        delete_user("tuning_ghost")
+        (item,) = _items(SIG_A)
+        request_id = _request_id(item.id, alert)
+
+        with pytest.raises(TuningForbidden):
+            withdraw_request(request_id, person(analyst_id), may_withdraw_any=False, locations=None)
+        withdraw_request(request_id, person(analyst_id), may_withdraw_any=True, locations=None)
+
+    def test_withdrawing_the_last_request_declines_the_item(self, analyst_id, other_analyst_id, item):
+        item, mine, theirs = item
+        withdraw_request(_request_id(item.id, mine), person(analyst_id), may_withdraw_any=False, locations=None)
+
+        withdrawal = withdraw_request(_request_id(item.id, theirs), person(analyst_id), may_withdraw_any=True,
+                                      locations=None)
+
+        (after,) = _items(SIG_A)
+        assert withdrawal.closed
+        assert (after.state, after.active, after.resolution_comment, after.closed_by_user_id) == (
+            "declined", None, ALL_REQUESTS_WITHDRAWN, analyst_id)
+        assert after.closed_at is not None
+
+    def test_a_closed_items_requests_are_its_history(self, analyst_id, item):
+        item, mine, _ = item
+        change_state(item.id, "tuned", person(analyst_id))
+
+        with pytest.raises(TuningConflict):
+            withdraw_request(_request_id(item.id, mine), person(analyst_id), may_withdraw_any=True, locations=None)
+
+        assert len(_requests(item.id)) == 2
+
+    def test_a_request_on_an_alert_this_node_does_not_show(self, analyst_id, item):
+        item, mine, _ = item
+
+        with pytest.raises(TuningNotFound):
+            withdraw_request(_request_id(item.id, mine), person(analyst_id), may_withdraw_any=True,
+                             locations=["another-node"])
+
+        assert len(_requests(item.id)) == 2
+
+    def test_an_unknown_request(self, analyst_id):
+        with pytest.raises(TuningNotFound):
+            withdraw_request(987654, person(analyst_id), may_withdraw_any=True, locations=None)
+
+
+def test_deleting_an_alert_deletes_its_requests(analyst_id):
+    alert = _alert(SIG_A)
+    request_tuning([alert.uuid], person(analyst_id))
+    (item,) = _items(SIG_A)
+
+    with private_transaction() as session:
+        session.execute(Alert.__table__.delete().where(Alert.id == alert.id))
+
+    assert _requests(item.id) == []
