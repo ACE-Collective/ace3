@@ -164,6 +164,12 @@ class TestRequesting:
         assert (result.signatures, result.alerts_without_detections) == ([SIG_A], [bare.uuid])
         assert [item.signature_uuid for item in _items()] == [SIG_A]
 
+    def test_no_alerts_request_nothing(self, analyst_id):
+        result = request_tuning([], person(analyst_id))
+
+        assert (result.signatures, result.created) == ([], 0)
+        assert _items() == []
+
     def test_requests_are_audited_with_the_requester(self, analyst_id, caplog):
         caplog.set_level(logging.INFO)
         alert = _alert(SIG_A, SIG_B)

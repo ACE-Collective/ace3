@@ -100,6 +100,10 @@ class TestItems:
         ([f"!signature:{SIG_B}"], [SIG_A]),
         (["last_requested:-1d"], [SIG_A, SIG_B]),
         (["closed:-1d"], []),
+        (["has_live_requests:true,false"], [SIG_A, SIG_B]),
+        # no detection here says its family, and an inverted filter still finds a NULL one
+        (["family:yara"], []),
+        (["!family:yara"], [SIG_A, SIG_B]),
     ])
     async def test_filters(self, client: AsyncClient, queue, filters, expected):
         assert await _signatures(client, *filters) == expected
@@ -114,8 +118,9 @@ class TestItems:
         assert await _signatures(client, "closed:-1d") == [SIG_A]
 
     @pytest.mark.asyncio
-    async def test_an_invalid_filter_is_refused(self, client: AsyncClient):
-        response = await client.get(f"{URL}/items", params={"f": "state:closed"})
+    @pytest.mark.parametrize("value", ["state:closed", "queue:default"])
+    async def test_an_invalid_filter_is_refused(self, client: AsyncClient, value):
+        response = await client.get(f"{URL}/items", params={"f": value})
         assert response.status_code == 422
 
     @pytest.mark.asyncio
