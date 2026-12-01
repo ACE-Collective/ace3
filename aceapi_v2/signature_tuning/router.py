@@ -56,6 +56,8 @@ async def _prepare_listing(f: list[str], changed_since: datetime | None, tz: str
 
 
 @router.get("/items", response_model=TuningItemPage)
+# the Signatures -> Tuning page's list controller (filter_list_page.js) asks for {api}/
+@router.get("/items/", response_model=TuningItemPage, include_in_schema=False)
 async def list_items(auth: ReadAuth, f: FilterParam, changed_since: ChangedSinceParam = None,
                      tz: TimezoneParam = "UTC", cursor: CursorParam = None,
                      limit: LimitParam = 100) -> TuningItemPage:
