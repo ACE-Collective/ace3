@@ -193,6 +193,18 @@ SVS_WORKLIST_FILTER_SLUGS = {
     'Technique': 'technique',
 }
 
+# The filters of the signature tuning queue (GET /api/v2/signatures/tuning/items,
+# docs/SIGNATURE_TUNING.md): display name -> URL slug, under the same PERMANENT CONTRACT as
+# FILTER_SLUGS.
+SIGNATURE_TUNING_FILTER_SLUGS = {
+    'Closed': 'closed',
+    'Family': 'family',
+    'Has Live Requests': 'has_live_requests',
+    'Last Requested': 'last_requested',
+    'Signature': 'signature',
+    'State': 'state',
+}
+
 # The filters of the Remediations page (GET /api/v2/remediation/remediations): display name ->
 # URL slug, under the same PERMANENT CONTRACT as FILTER_SLUGS.
 REMEDIATION_FILTER_SLUGS = {
@@ -231,6 +243,7 @@ __all__ = [
     "SVS_VALIDATION_FILTER_SLUGS",
     "SVS_TEST_FILTER_SLUGS",
     "SVS_RUN_FILTER_SLUGS",
+    "SIGNATURE_TUNING_FILTER_SLUGS",
     "REMEDIATION_FILTER_SLUGS",
     "FILE_COLLECTION_FILTER_SLUGS",
 ]

@@ -19,6 +19,7 @@ from saq.gui.filter_names import (
     FILE_COLLECTION_FILTER_SLUGS,
     FILTER_NAMES,
     REMEDIATION_FILTER_SLUGS,
+    SIGNATURE_TUNING_FILTER_SLUGS,
     SVS_COVERAGE_FILTER_SLUGS,
     SVS_COVERAGE_HISTORY_FILTER_SLUGS,
     SVS_RUN_FILTER_SLUGS,
@@ -33,7 +34,7 @@ from saq.remediation.types import (
     RemediatorStatus,
     normalize_alert_remediation_value,
 )
-from saq.signatures.model import SIGNATURE_UUID_PATTERN, SignatureType
+from saq.signatures.model import SIGNATURE_UUID_PATTERN, SignatureType, TuningState
 from saq.svs.attack import TechniqueStatus, get_attack_catalog, normalize_platform
 from saq.svs.constants import (
     LABEL_FILTER_NONE,
@@ -596,6 +597,61 @@ class WorklistFilterEntry(FilterEntryBase):
             "Status": WORKLIST_STATUSES,
             "Kind": WORKLIST_KINDS,
             "Resolution": WORKLIST_RESOLUTIONS,
+        }.get(name)
+        if allowed is None:
+            return values
+
+        values = [value.strip().lower() for value in values]
+        for value in values:
+            if value not in allowed:
+                raise ValueError(f"invalid {name} value {value!r} (expected one of {', '.join(allowed)})")
+        return values
+
+
+TUNING_STATES = tuple(state.value for state in TuningState)
+
+
+class SignatureTuningFilterEntry(FilterEntryBase):
+    """A filter entry of the signature tuning queue (GET /api/v2/signatures/tuning/items)."""
+
+    name: str = Field(description="a filter name of the signature tuning queue")
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        if value not in SIGNATURE_TUNING_FILTER_SLUGS:
+            raise ValueError(
+                f"unknown filter name {value!r} (expected one of {', '.join(sorted(SIGNATURE_TUNING_FILTER_SLUGS))})")
+
+        return value
+
+    @field_validator("values")
+    @classmethod
+    def validate_values(cls, values: list, info) -> list:
+        if not all(isinstance(value, str) for value in values):
+            raise ValueError(f"values must be strings, got {values!r}")
+
+        name = info.data.get("name")
+        if name == "Signature":
+            values = [value.strip() for value in values]
+            for value in values:
+                if not SIGNATURE_UUID_PATTERN.match(value):
+                    raise ValueError(f"invalid signature uuid {value!r}")
+            return values
+
+        if name in ("Last Requested", "Closed"):
+            now = datetime.now(pytz.utc)
+            for value in values:
+                try:
+                    parse_date_range(value, now=now, tz=pytz.utc)
+                except ValueError as e:
+                    raise ValueError(f"invalid date range {value!r}: {e}") from None
+            return values
+
+        allowed = {
+            "Family": SIGNATURE_FAMILIES,
+            "State": TUNING_STATES,
+            "Has Live Requests": SAMPLE_BOOL_OPTIONS,
         }.get(name)
         if allowed is None:
             return values

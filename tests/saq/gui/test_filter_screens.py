@@ -21,6 +21,7 @@ from saq.gui.filter_screens import (
     FILE_COLLECTIONS_SCREEN,
     FILTER_SCREENS,
     REMEDIATIONS_SCREEN,
+    SIGNATURE_TUNING_SCREEN,
     SVS_COVERAGE_HISTORY_SCREEN,
     SVS_COVERAGE_SCREEN,
     SVS_RUNS_SCREEN,
@@ -516,3 +517,48 @@ def test_svs_worklist_values_are_normalized(name, values, expected):
 def test_svs_worklist_rejects_bad_entries(name, values):
     with pytest.raises(ValidationError):
         SVS_WORKLIST_SCREEN.validate_entries([{"name": name, "values": values}])
+
+
+def test_the_signature_tuning_screen():
+    assert get_filter_screen("signature_tuning") is SIGNATURE_TUNING_SCREEN
+    assert SIGNATURE_TUNING_SCREEN.permission == ("signature", "read")
+    assert {f.name for f in SIGNATURE_TUNING_SCREEN.fields} == SIGNATURE_TUNING_SCREEN.filter_names
+
+
+def test_the_signature_tuning_slugs_are_a_permanent_contract():
+    # share links and saved filters carry these; never rename or remove one
+    assert dict(SIGNATURE_TUNING_SCREEN.slugs) == {
+        "Closed": "closed",
+        "Family": "family",
+        "Has Live Requests": "has_live_requests",
+        "Last Requested": "last_requested",
+        "Signature": "signature",
+        "State": "state",
+    }
+
+
+@pytest.mark.parametrize("name, values, expected", [
+    ("Signature", [" aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa "], ["aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"]),
+    ("Family", ["YARA"], ["yara"]),
+    ("State", ["In_Progress", "tuned"], ["in_progress", "tuned"]),
+    ("Has Live Requests", ["True"], ["true"]),
+    ("Last Requested", ["-7d"], ["-7d"]),
+    ("Closed", ["-30d"], ["-30d"]),
+])
+def test_signature_tuning_values_are_normalized(name, values, expected):
+    (entry,) = SIGNATURE_TUNING_SCREEN.validate_entries([{"name": name, "values": values}])
+    assert entry.values == expected
+
+
+@pytest.mark.parametrize("name, values", [
+    ("Signature", ["not a uuid!"]),
+    ("Family", ["sigma"]),
+    ("State", ["closed"]),
+    ("Has Live Requests", ["maybe"]),
+    ("Last Requested", ["not a date"]),
+    ("Closed", ["not a date"]),
+    ("Queue", ["default"]),
+])
+def test_signature_tuning_rejects_bad_entries(name, values):
+    with pytest.raises(ValidationError):
+        SIGNATURE_TUNING_SCREEN.validate_entries([{"name": name, "values": values}])

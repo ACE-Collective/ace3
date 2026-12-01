@@ -1346,6 +1346,83 @@ class DetectionPointVerdictHistory(Base):
         nullable=False,
         server_default=text('CURRENT_TIMESTAMP(6)'))
 
+
+class SignatureTuningItem(Base):
+    """One signature in the tuning queue (docs/SIGNATURE_TUNING.md), collecting the requests that
+    arrived while it was open. Only saq/signature_tuning.py writes this table."""
+
+    __tablename__ = 'signature_tuning_items'
+    __table_args__ = (
+        # one open item per signature: active is TRUE while open or in progress and NULL once
+        # closed, and NULLs repeat in a unique index
+        UniqueConstraint('signature_uuid', 'active', name='uq_signature_tuning_items_open'),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    signature_uuid: Mapped[str] = mapped_column(String(36), nullable=False)
+    # from the detection row that opened it
+    signature_family: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    state: Mapped[str] = mapped_column(Enum('open', 'in_progress', 'tuned', 'declined'), nullable=False)
+    active: Mapped[Optional[bool]] = mapped_column(Boolean, nullable=True)
+    opened_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP, nullable=False, server_default=text('CURRENT_TIMESTAMP'))
+    # set on every request that joins it; microseconds, so a second request in the same second
+    # still moves it, and with it updated_at
+    last_requested_at: Mapped[datetime] = mapped_column(
+        MYSQL_TIMESTAMP(fsp=6), nullable=False, server_default=text('CURRENT_TIMESTAMP(6)'))
+    # maintained by the server on every change of the row, for changed_since pulls
+    updated_at: Mapped[datetime] = mapped_column(
+        MYSQL_TIMESTAMP(fsp=6),
+        nullable=False,
+        index=True,
+        server_default=text('CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)'),
+        server_onupdate=FetchedValue())
+    closed_at: Mapped[Optional[datetime]] = mapped_column(TIMESTAMP, nullable=True)
+    # who closed it, NULL once that user is deleted (or when a config API key closed it)
+    closed_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey('users.id', ondelete='SET NULL', onupdate='CASCADE'),
+        nullable=True)
+    # the version it was tuned at (for a git-backed signature, the commit)
+    resolution_version: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    resolution_comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
+class SignatureTuningRequest(Base):
+    """One analyst asking for one signature to be tuned because of one alert
+    (docs/SIGNATURE_TUNING.md). Only saq/signature_tuning.py writes this table."""
+
+    __tablename__ = 'signature_tuning_requests'
+    __table_args__ = (
+        # the same alert never counts twice toward an item
+        UniqueConstraint('item_id', 'alert_id', 'signature_uuid', name='uq_signature_tuning_requests_item_alert'),
+        Index('ix_signature_tuning_requests_alert_id', 'alert_id'),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    item_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey('signature_tuning_items.id', ondelete='CASCADE', onupdate='CASCADE'),
+        nullable=False)
+    alert_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey('alerts.id', ondelete='CASCADE', onupdate='CASCADE'),
+        nullable=False)
+    # copied, so a request reads without its item
+    signature_uuid: Mapped[str] = mapped_column(String(36), nullable=False)
+    # the version that fired on this alert
+    signature_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    # who asked, NULL once that user is deleted
+    user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey('users.id', ondelete='SET NULL', onupdate='CASCADE'),
+        nullable=True)
+    requested_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP, nullable=False, server_default=text('CURRENT_TIMESTAMP'))
+    # the disposition comment, normalized (normalize_comment)
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+
 class CompanyMapping(Base):
 
     __tablename__ = 'company_mapping'
