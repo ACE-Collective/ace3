@@ -6,7 +6,7 @@ import json
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aceapi_v2.signature_tuning import service
@@ -141,6 +141,33 @@ class TestItems:
         later = (await client.get(f"{URL}/items", params={"f": "state:open",
                                                            "changed_since": "2999-01-01T00:00:00Z"})).json()
         assert later["data"] == []
+
+    @pytest.mark.asyncio
+    async def test_changed_since_pages_in_updated_at_order(self, client: AsyncClient, queue, no_settle):
+        # SIG_A's item was opened first, so changed SIG_B first puts the two orders apart
+        db = get_db()
+        for signature, updated_at in ((SIG_A, "2020-01-02 00:00:00"), (SIG_B, "2020-01-01 00:00:00")):
+            db.execute(update(SignatureTuningItem).where(SignatureTuningItem.id == _item_id(signature))
+                       .values(updated_at=updated_at))
+        db.commit()
+
+        params = {"f": "state:open", "changed_since": "2000-01-01T00:00:00Z", "limit": 1}
+        first = (await client.get(f"{URL}/items", params=params)).json()
+        second = (await client.get(f"{URL}/items", params=params | {"cursor": first["next_cursor"]})).json()
+
+        assert [item["signature_uuid"] for item in first["data"] + second["data"]] == [SIG_B, SIG_A]
+        assert second["next_cursor"] is None
+
+        # a cursor of the (updated_at, id) order doesn't page the id order
+        response = await client.get(f"{URL}/items", params={"f": "state:open", "cursor": first["next_cursor"]})
+        assert response.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_unsettled_items_wait(self, client: AsyncClient, queue, monkeypatch):
+        monkeypatch.setattr(service, "CHANGED_SINCE_SETTLE_SECONDS", 3600)
+        page = (await client.get(f"{URL}/items", params={"f": "state:open",
+                                                          "changed_since": "2000-01-01T00:00:00Z"})).json()
+        assert page["data"] == []
 
     @pytest.mark.asyncio
     async def test_exports(self, client: AsyncClient, queue):
