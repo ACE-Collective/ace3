@@ -29,7 +29,7 @@ you don't see is usually a permission you don't hold.
 | `svs:run_read` | Open the SVS area: Runs, Tests, Coverage and Worklist, every run page and test page |
 | `svs:run_manage` | Take ownership of runs, end them early, cancel, close and review them; decide candidates; keep or mark not-a-test on alerts; associate alerts by hand; comment; set a test's expectations, ignores and observation window; resolve worklist rows |
 | `svs:admin` | Manage test hosts; ignore a signature for every test; retire and delete samples |
-| `signature:read` | Open the Signatures area: Samples, Validations and Yara QA Results |
+| `signature:read` | Open the Signatures area: Samples, Validations, Yara QA Results and Tuning |
 | `signature:download` | Download sample files (as zips protected with the password `infected`) |
 | `signature:qa_purge` | Purge files stored for YARA rules in QA mode |
 | `alert:write` | From an alert's page, *Disassociate from run* and *Not a test*; on a sample, *Relabel*, *Reset* and *Confirm* |

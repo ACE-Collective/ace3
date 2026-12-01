@@ -93,6 +93,22 @@ class TestAccess:
         assert kinds["sha256"] == ("text", [])
 
     @pytest.mark.asyncio
+    async def test_the_signature_tuning_screen_is_for_signature_readers(self, signature_reader: AsyncClient,
+                                                                        noperm_client: AsyncClient):
+        # what the Signatures -> Tuning page builds its filter editor from
+        body = (await signature_reader.get(f"{BASE}/signature_tuning")).json()
+        assert body["name"] == "signature_tuning"
+        assert {f["slug"]: (f["name"], f["kind"], f["options"]) for f in body["filters"]} == {
+            "signature": ("Signature", "text", []),
+            "family": ("Family", "multi", ["yara", "hunt", "observable_modifier", "builtin"]),
+            "state": ("State", "multi", ["open", "in_progress", "tuned", "declined"]),
+            "has_live_requests": ("Has Live Requests", "bool", ["true", "false"]),
+            "last_requested": ("Last Requested", "date_range", []),
+            "closed": ("Closed", "date_range", []),
+        }
+        assert (await noperm_client.get(f"{BASE}/signature_tuning")).status_code == 403
+
+    @pytest.mark.asyncio
     async def test_the_svs_runs_screen_is_for_run_readers(self, session: AsyncSession, test_user,
                                                           signature_reader: AsyncClient):
         key = await make_api_key(session, test_user.id, inherit=False, scope=[("svs", "run_read")])

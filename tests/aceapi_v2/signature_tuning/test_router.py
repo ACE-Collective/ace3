@@ -9,6 +9,7 @@ from httpx import AsyncClient
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aceapi_v2.saved_filters.service import DEFAULT_SAVED_FILTERS
 from aceapi_v2.signature_tuning import service
 from saq.configuration.config import get_config
 from saq.database.model import Alert, SignatureTuningItem, SignatureTuningRequest, User
@@ -131,6 +132,32 @@ class TestItems:
 
         assert [item["signature_uuid"] for item in first["data"] + second["data"]] == [SIG_A, SIG_B]
         assert second["next_cursor"] is None
+
+    @pytest.mark.asyncio
+    async def test_the_listing_answers_with_a_trailing_slash(self, client: AsyncClient, queue):
+        # the Signatures -> Tuning page's list controller (filter_list_page.js) asks for {api}/
+        first = await client.get(f"{URL}/items/", params={"f": "state:open", "limit": 1})
+        assert first.status_code == 200, first.text
+        second = await client.get(f"{URL}/items/", params={"f": "state:open", "limit": 1,
+                                                           "cursor": first.json()["next_cursor"]})
+
+        assert [item["signature_uuid"] for item in first.json()["data"] + second.json()["data"]] == [SIG_A, SIG_B]
+
+    @pytest.mark.asyncio
+    async def test_the_default_saved_filters_list_what_they_name(self, client: AsyncClient, queue):
+        """The quick filters a user starts with on the Signatures -> Tuning page."""
+        response = await client.post(f"{URL}/items/{_item_id(SIG_A)}/state", json={"state": "tuned"})
+        assert response.status_code == 200, response.text
+        # SIG_A is closed and SIG_B is open with no live request, so the default listing has neither
+        assert await _signatures(client) == []
+
+        listed = {}
+        for saved in DEFAULT_SAVED_FILTERS["signature_tuning"]:
+            encoded = await client.post("/filter-screens/signature_tuning/encode", json={"filters": saved["filters"]})
+            assert encoded.status_code == 200, encoded.text
+            listed[saved["name"]] = await _signatures(client, *encoded.json()["f"])
+
+        assert listed == {"Closed": [SIG_A], "All": [SIG_A, SIG_B]}
 
     @pytest.mark.asyncio
     async def test_changed_since(self, client: AsyncClient, queue, no_settle):
