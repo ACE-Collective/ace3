@@ -52,7 +52,7 @@ rule:
   # and how to interpret the results
   description:
 
-  # which system to use to execute the hunt: splunk, logscale, or rapid7
+  # which system to use to execute the hunt: splunk or logscale
   type: splunk
 
   # custom alert type used to categorize the alert in ACE
@@ -253,7 +253,6 @@ Defines which system to use when executing this hunt. The following values are c
 
 - `splunk`
 - `logscale`
-- `rapid7`
 
 Each type is registered by a `hunt_type_<name>` configuration section naming the Python class that
 executes it, the `rule_dirs` its hunts are loaded from, and a `schedulable` flag.
