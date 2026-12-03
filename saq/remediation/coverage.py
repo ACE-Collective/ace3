@@ -498,8 +498,9 @@ def _apply_check(target: TargetCoverage, check) -> None:
 # alert on the same page that maps the value, which a query of one alert cannot see.
 #
 # The filter can also name a source: one remediator or one probe. The state is then the same rule
-# over that source's rows alone (remediation.name, external_remediation_check.probe_name); the
-# alert's email targets, and the journal's delivery tags on them, are the same for every source.
+# over that source's rows alone (remediation.name, external_remediation_check.probe_name), less
+# the probe's SUPERSEDED rows, which record another source's result (_from_probe); the alert's
+# email targets, and the journal's delivery tags on them, are the same for every source.
 
 
 class _TargetFlags(NamedTuple):
@@ -542,7 +543,12 @@ def _check_superseded(check) -> ColumnElement[bool]:
 
 
 def _from_probe(check, source: str) -> ColumnElement[bool]:
-    return true() if source == REMEDIATION_SOURCE_ANY else check.probe_name == source
+    if source == REMEDIATION_SOURCE_ANY:
+        return true()
+    # A SUPERSEDED row says another probe or ACE confirmed the email first and this probe stopped
+    # watching it (find_superseding_confirmation). That is the other source's result: credited to
+    # the probe, every probe would read as remediating whatever any one of them removed.
+    return and_(check.probe_name == source, check.result.is_distinct_from(CheckResult.SUPERSEDED.value))
 
 
 def _from_remediator(remediation, source: str) -> ColumnElement[bool]:
