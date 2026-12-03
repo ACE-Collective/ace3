@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project (tries to) adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.151] - 2026-12-03
+
+- [Remediation filter: don't credit a probe with another source's removal](https://github.com/ACE-Collective/ace3/pull/1396)
+
 ## [3.0.150] - 2026-12-03
 
 - [Index the targets find_superseding_confirmation looks up](https://github.com/ACE-Collective/ace3/pull/1394)
