@@ -633,12 +633,14 @@ MIXED_SOURCES = _scenario(
 
 
 def _from_source(scenario, source):
-    """The scenario with only the source's rows: what the filter means by naming one."""
+    """The scenario with only the source's rows: what the filter means by naming one. A probe's
+    SUPERSEDED row is not one of them: it records another source's confirmation."""
     if source == REMEDIATION_SOURCE_ANY:
         return scenario
     return dict(scenario,
                 ace={target: [row for row in rows if row.name == source] for target, rows in scenario["ace"].items()},
-                checks=[check for check in scenario["checks"] if check.probe_name == source])
+                checks=[check for check in scenario["checks"]
+                        if check.probe_name == source and check.result != CheckResult.SUPERSEDED.value])
 
 
 @pytest.mark.integration
@@ -654,6 +656,38 @@ def test_a_source_reads_only_its_own_rows(source, expected, decoy):
     alert = insert_alert_with_email_targets(**MIXED_SOURCES)
     assert _assemble(**_from_source(MIXED_SOURCES, source)).filter_value == expected
     assert _sql_filter_value(alert, source) == expected
+
+
+SUPERSEDED_AT = datetime(2026, 5, 13, 12, 0, tzinfo=timezone.utc)
+
+
+# A probe still watching a target when another source confirms it is finalized SUPERSEDED: its row
+# then records the other source's result, not anything the probe did.
+@pytest.mark.integration
+@pytest.mark.parametrize("scenario, expected", [
+    pytest.param(_scenario(targets=(ALICE,), checks=[
+        _check(ALICE, result=CheckResult.CONFIRMED.value, events=[_event()]),
+        _check(ALICE, probe_name="other_probe", result=CheckResult.SUPERSEDED.value,
+               result_message=probe_supersede_reason("fake_probe", SUPERSEDED_AT))]),
+        {REMEDIATION_SOURCE_ANY: "remediated", "fake_probe": "remediated", "other_probe": "none"},
+        id="by_a_sibling_probe"),
+    pytest.param(_scenario(targets=(ALICE,), ace={ALICE: [_ace_row()]}, checks=[
+        _check(ALICE, result=CheckResult.SUPERSEDED.value, result_message=ace_supersede_reason(7, SUPERSEDED_AT))]),
+        {REMEDIATION_SOURCE_ANY: "remediated", "email_remediator": "remediated", "fake_probe": "none"},
+        id="by_ace"),
+    # the other probe gave up on BOB: what it did on this alert is a miss, not a partial remediation
+    pytest.param(_scenario(checks=[
+        _check(ALICE, result=CheckResult.CONFIRMED.value, events=[_event()]),
+        _check(ALICE, probe_name="other_probe", result=CheckResult.SUPERSEDED.value,
+               result_message=probe_supersede_reason("fake_probe", SUPERSEDED_AT)),
+        _check(BOB, probe_name="other_probe", result=CheckResult.EXPIRED.value)]),
+        {REMEDIATION_SOURCE_ANY: "partial", "fake_probe": "partial", "other_probe": "not_remediated"},
+        id="beside_its_own_miss"),
+])
+def test_a_source_is_not_credited_with_what_superseded_it(scenario, expected, decoy):
+    alert = insert_alert_with_email_targets(**scenario)
+    assert {source: _assemble(**_from_source(scenario, source)).filter_value for source in expected} == expected
+    assert {source: _sql_filter_value(alert, source) for source in expected} == expected
 
 
 @pytest.mark.integration

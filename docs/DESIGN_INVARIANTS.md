@@ -758,7 +758,7 @@ is written there, change the tag to point at it.
 - **An alert's remediation state is computed in exactly two places, which must agree: the
   Remediation column's Python and the Remediation filter's SQL.** A probe's target the alert does
   not map never takes ACE's remediation rows in the SQL, and a filter that names a source reads
-  only that remediator's or probe's rows. See
+  only that remediator's or probe's rows, less the probe's SUPERSEDED rows. See
   `saq/remediation/coverage.py::RemediationCoverage.filter_value` and
   `saq/remediation/coverage.py::remediation_filter_value`;
   `tests/saq/remediation/test_coverage.py::test_the_filter_agrees_with_the_column` pins it.
