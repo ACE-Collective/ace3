@@ -28,6 +28,7 @@ def _work_item_from(check, max_retries=3, context=None):
         max_retries=max_retries,
         deadline=check.deadline,
         context=context,
+        lock=check.lock,
     )
 
 
@@ -444,6 +445,22 @@ def test_worker_waits_out_rate_limit_pause_before_calling_the_vendor_again(make_
     assert len(probe.calls) == 2
     get_db().refresh(second)
     assert second.retry_count == 1
+
+
+@pytest.mark.integration
+def test_worker_whose_row_was_taken_back_leaves_it_to_its_new_holder(make_check):
+    # the collector re-locked the row after lock_timeout_seconds while this worker was still probing
+    probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(not_found=True))
+    worker = ExternalRemediationCheckWorker(probe)
+    check = make_check(status="IN_PROGRESS", lock="new-holder", lock_time=datetime(2026, 12, 1, 12, 0, 0))
+    work = _work_item_from(check).model_copy(update={"lock": "taken-back"})
+
+    worker.process(work)
+
+    get_db().expire_all()
+    get_db().refresh(check)
+    assert len(probe.calls) == 1
+    assert (check.status, check.lock, check.result, check.retry_count) == ("IN_PROGRESS", "new-holder", None, 0)
 
 
 class _Clock:

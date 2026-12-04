@@ -78,7 +78,7 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
         if deadline.tzinfo is None:
             deadline = deadline.replace(tzinfo=UTC)
         if deadline <= now:
-            finalize_expired(work.id, now=now)
+            finalize_expired(work.id, now=now, lock=work.lock)
             return
 
         # Supersession guard: if another probe (or an ACE remediation) confirmed this target's
@@ -91,7 +91,7 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
             confirmed_before=now - timedelta(seconds=self.probe.supersede_grace_seconds),
         )
         if superseded_reason is not None:
-            finalize_superseded(work.id, superseded_reason, now=now)
+            finalize_superseded(work.id, superseded_reason, now=now, lock=work.lock)
             return
 
         if not self._wait_out_rate_limit_pause(work):
@@ -100,7 +100,7 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
         # the deadline (recorded at the time before the wait, the row would be due again at once)
         now = datetime.now(UTC)
         if deadline <= now:
-            finalize_expired(work.id, now=now)
+            finalize_expired(work.id, now=now, lock=work.lock)
             return
 
         target = ProbeTarget(
@@ -133,6 +133,7 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
             retry_count=work.retry_count,
             max_retries=work.max_retries,
             now=now,
+            lock=work.lock,
         )
 
         kind = outcome.kind
@@ -165,7 +166,7 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
             remaining = self._paused_until - time.monotonic()
         # bounded by MAX_RATE_LIMIT_PAUSE_SECONDS, and cut short by stop()
         if remaining > 0 and self.shutdown_event.wait(remaining):
-            release_check(work.id, "released unattempted: stopping during a rate-limit pause")
+            release_check(work.id, "released unattempted: stopping during a rate-limit pause", lock=work.lock)
             return False
         return True
 

@@ -4,11 +4,18 @@ analysis-module probes.
 Translating a :class:`ProbeOutcome` into a check-row update is the same logic
 regardless of who called the probe — extracting it keeps the worker and the
 analysis modules in lock-step on terminal-vs-retry decisions.
+
+Two kinds of caller finish the same row: the worker, which holds the lock the collector put on it,
+and an analysis module probing synchronously, which holds none. Every write here is conditional on
+the caller owning the row (:func:`_owned_by`), so neither overwrites the other, and a finished row
+is never reopened.
 """
 from datetime import UTC, datetime
 import json
 import logging
 from typing import Optional
+
+from sqlalchemy import and_
 
 from saq.database.model import ExternalRemediationCheck
 from saq.database.pool import get_db
@@ -27,12 +34,14 @@ def persist_probe_outcome(
     retry_count: int,
     max_retries: int,
     now: Optional[datetime] = None,
-) -> None:
+    lock: Optional[str] = None,
+) -> bool:
     """Apply a single probe attempt's outcome to the check row and append a
     history entry.
 
     ``retry_count`` is the row's attempt count BEFORE this attempt. The
-    function bumps it by one when writing back.
+    function bumps it by one when writing back. ``lock`` is the caller's lock on the row, None for
+    a caller that holds none. Returns whether the row was written.
     """
     if now is None:
         now = datetime.now(UTC)
@@ -40,8 +49,7 @@ def persist_probe_outcome(
     kind = outcome.kind
     if kind is ProbeOutcomeKind.RATE_LIMITED:
         # the vendor never looked at the target, so this was not an attempt
-        release_check(check_id, outcome.message)
-        return
+        return release_check(check_id, outcome.message, lock=lock)
 
     next_retry_count = retry_count + 1
 
@@ -95,35 +103,27 @@ def persist_probe_outcome(
     if last_error is not None:
         update_values["last_error"] = last_error
 
-    get_db().execute(
-        ExternalRemediationCheck.__table__.update()
-        .values(**update_values)
-        .where(ExternalRemediationCheck.id == check_id)
-    )
-    get_db().commit()
+    return _write(check_id, update_values, lock, f"{kind.value} outcome")
 
 
-def release_check(check_id: int, message: Optional[str]) -> None:
+def release_check(check_id: int, message: Optional[str], *, lock: Optional[str] = None) -> bool:
     """Unlock a check without counting an attempt.
 
     ``retry_count`` and ``update_time`` stay as they were, so the row is due again as soon as
     the collector looks: what delays the next call is the worker's rate-limit pause, not the
     row's backoff.
     """
-    get_db().execute(
-        ExternalRemediationCheck.__table__.update()
-        .values(
-            lock=None,
-            lock_time=None,
-            status=CheckStatus.NEW.value,
-            result_message=message,
-        )
-        .where(ExternalRemediationCheck.id == check_id)
+    return _write(
+        check_id,
+        dict(lock=None, lock_time=None, status=CheckStatus.NEW.value, result_message=message),
+        lock,
+        "release",
     )
-    get_db().commit()
 
 
-def finalize_superseded(check_id: int, reason: str, *, now: Optional[datetime] = None) -> None:
+def finalize_superseded(
+    check_id: int, reason: str, *, now: Optional[datetime] = None, lock: Optional[str] = None,
+) -> bool:
     """Mark a check COMPLETED+SUPERSEDED without invoking the probe.
 
     Called by the worker when another probe (or ACE itself) has already
@@ -133,23 +133,25 @@ def finalize_superseded(check_id: int, reason: str, *, now: Optional[datetime] =
     if now is None:
         now = datetime.now(UTC)
 
-    get_db().execute(
-        ExternalRemediationCheck.__table__.update()
-        .values(
+    written = _write(
+        check_id,
+        dict(
             lock=None,
             lock_time=None,
             status=CheckStatus.COMPLETED.value,
             result=CheckResult.SUPERSEDED.value,
             result_message=reason,
             update_time=now,
-        )
-        .where(ExternalRemediationCheck.id == check_id)
+        ),
+        lock,
+        "supersession",
     )
-    get_db().commit()
-    logging.info("SUPERSEDED external_remediation_check.id=%d: %s", check_id, reason)
+    if written:
+        logging.info("SUPERSEDED external_remediation_check.id=%d: %s", check_id, reason)
+    return written
 
 
-def finalize_expired(check_id: int, *, now: Optional[datetime] = None) -> None:
+def finalize_expired(check_id: int, *, now: Optional[datetime] = None, lock: Optional[str] = None) -> bool:
     """Mark a check COMPLETED+EXPIRED without invoking the probe.
 
     Called by the worker when it picks up a row whose ``deadline`` has passed.
@@ -157,16 +159,50 @@ def finalize_expired(check_id: int, *, now: Optional[datetime] = None) -> None:
     if now is None:
         now = datetime.now(UTC)
 
-    get_db().execute(
-        ExternalRemediationCheck.__table__.update()
-        .values(
+    written = _write(
+        check_id,
+        dict(
             lock=None,
             lock_time=None,
             status=CheckStatus.COMPLETED.value,
             result=CheckResult.EXPIRED.value,
             update_time=now,
-        )
-        .where(ExternalRemediationCheck.id == check_id)
+        ),
+        lock,
+        "expiry",
     )
+    if written:
+        logging.info("EXPIRED external_remediation_check.id=%d", check_id)
+    return written
+
+
+def _owned_by(lock: Optional[str]):
+    """Whether a caller holding ``lock`` (None: no lock) may write the row. The worker owns it while
+    the row still has the lock the collector gave it; a caller with no lock owns it only while no
+    worker holds it and it is unfinished."""
+    if lock is not None:
+        return ExternalRemediationCheck.lock == lock
+    return and_(
+        ExternalRemediationCheck.lock.is_(None),
+        ExternalRemediationCheck.status != CheckStatus.COMPLETED.value,
+    )
+
+
+def _write(check_id: int, values: dict, lock: Optional[str], what: str) -> bool:
+    """Write ``values`` to the check if the caller owns it, and say so when it does not."""
+    written = get_db().execute(
+        ExternalRemediationCheck.__table__.update()
+        .values(**values)
+        .where(ExternalRemediationCheck.id == check_id, _owned_by(lock))
+    ).rowcount == 1
     get_db().commit()
-    logging.info("EXPIRED external_remediation_check.id=%d", check_id)
+    if not written:
+        extra = {"check_id": check_id, "lock": lock}
+        if lock is not None:
+            # the collector took the row back after lock_timeout_seconds (#1213): its new holder decides it
+            logging.warning(f"external_remediation_check.id={check_id}: {what} not recorded: the row is no "
+                            f"longer locked by {lock}", extra=extra)
+        else:
+            logging.info(f"external_remediation_check.id={check_id}: {what} not recorded: a worker holds the "
+                         f"row or it is finished", extra=extra)
+    return written
