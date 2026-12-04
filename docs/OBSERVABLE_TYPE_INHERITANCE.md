@@ -277,7 +277,7 @@ How detections are stored, matched, and exported (including the Splunk KV store 
 
 ## Observable identity
 
-Inside one analysis tree, two observables are the same observable when they have the **exact same type**, values that `_compare_value()` says are equal, and, when either one has a time, the same time (`Observable.__eq__`). Adding an observable that is already in the tree returns the existing one. A parent type and a subtype with the same value are two observables, which is what the email subtypes rely on. A file observable is the same file when it has the same sha256 (its value) and the same `file_path` (`FileObservable.__eq__`), so one content under two names is two observables.
+Inside one analysis tree, two observables are the same observable when they have the **exact same type**, values that `_compare_value()` says are equal (by default, equal in the canonical form the type's `normalize_value()` gives, so `00:11:22:aa:bb:cc` and `00-11-22-AA-BB-CC` are one `mac_address`), and, when either one has a time, the same time (`Observable.__eq__`). Adding an observable that is already in the tree returns the existing one. A parent type and a subtype with the same value are two observables, which is what the email subtypes rely on. A file observable is the same file when it has the same sha256 (its value) and the same `file_path` (`FileObservable.__eq__`), so one content under two names is two observables.
 
 ACE never stores an observable whose value is empty or only whitespace. `ObservableRegistry.record()`, which every add goes through, logs a warning and adds nothing, because generic types such as `user` do not reject an empty value themselves.
 

@@ -181,6 +181,12 @@ is written there, change the tag to point at it.
   `saq/analysis/observable.py::Observable.__eq__` and
   `saq/observables/file.py::FileObservable.__eq__`.
   [docs/OBSERVABLE_TYPE_INHERITANCE.md]
+- **A type's canonical form is its `normalize_value()`.** The base value setter stores it (and
+  raises `ObservableValueError` when it returns None), and the base `_compare_value` and
+  `matches` put the other side in it, so dedup, `get_observable_by_spec` and exclusions agree.
+  A class that overrides the setter, `_compare_value` or `matches` instead (most types still
+  do) is outside the hook and keeps them consistent itself. See
+  `saq/analysis/observable.py::Observable.normalize_value`. [#1401]
 - **Database identity is (type, sha256 of the UTF-8 value with errors ignored); a file uses its
   content hash.** Changing a type's normalization or its type string orphans its detections,
   comments and mappings. See `saq/analysis/observable.py::Observable._initialize_sha256_hasher`,
