@@ -13,6 +13,7 @@ from saq.constants import (
     F_MD5,
     F_SHA1,
     F_SHA256,
+    F_PHONE_NUMBER,
     R_EXTRACTED_FROM,
     AnalysisExecutionResult,
 )
@@ -386,6 +387,27 @@ def test_custom_patterns(test_context, datadir):
 
     # Verify display_type set (display_type property appends the type in parentheses)
     assert correlation_obs.display_type == "Azure Correlation ID (azure_correlation_id)"
+
+
+@pytest.mark.unit
+def test_phone_number_pattern_normalized(test_context, datadir):
+    root = create_root_analysis(analysis_mode='test_single')
+    root.initialize_storage()
+
+    target_path = root.create_file_path("ocr.txt")
+    with open(target_path, "w") as fp:
+        fp.write("Help & Support: + 1 202 555 0143\n")
+
+    observable = root.add_file_observable(target_path)
+    observable.add_directive(DIRECTIVE_EXTRACT_IOCS)
+
+    adapter, _ = _create_analyzer(test_context, datadir, "test_phone_number.yaml")
+    adapter.root = root
+    assert adapter.execute_analysis(observable) == AnalysisExecutionResult.COMPLETED
+
+    analysis = observable.get_and_load_analysis(IOCExtractionAnalysis)
+    phones = [o for o in analysis.observables if o.type == F_PHONE_NUMBER]
+    assert [o.value for o in phones] == ["+12025550143"]
 
 
 @pytest.mark.unit
