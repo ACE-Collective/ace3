@@ -243,6 +243,15 @@ would drop what the class keeps when the root is saved again. The class map is
 not part of `etc/observable_types.yaml`, because a deployment replaces that
 file with its own.
 
+A type whose values have more than one notation, or that rejects invalid
+values, overrides the classmethod `normalize_value()`. It returns the
+canonical form, or None to reject the value. Don't override the value setter,
+`_compare_value()` or `matches()` for this. The base class applies the hook
+when a value is stored, when the tree looks up an observable and when an
+exclusion is matched, so all three agree. Many existing classes still override
+the setter, so don't copy them. `MacAddressObservable`
+(`saq/observables/network/layer2.py`) is the example to follow.
+
 ### Get consistent display labels for free
 
 Before this change, getting "Mail Return Path" to appear in the UI for a
