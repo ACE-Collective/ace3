@@ -29,7 +29,7 @@ def get_app():
 def ai_redis(monkeypatch):
     """Backs the AI rate limiter with fakeredis, keyed by database on one shared server.
 
-    REDIS_DB_AI_RATE_LIMIT is one database on a redis shared by every xdist worker and by any
+    REDIS_DB_RATE_LIMIT is one database on a redis shared by every xdist worker and by any
     ACE container pointed at the same server. Emptying it here -- which is what this fixture
     used to do -- reset counters another worker was in the middle of asserting on, and wiped a
     running AI API's rate limit state as a side effect. An in-process fake gives each test its

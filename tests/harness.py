@@ -27,6 +27,7 @@ from saq.database.pool import get_db_connection, remove_all_sessions
 from saq.database.util.user_management import add_user
 from saq.engine.tracking import clear_all_tracking
 from saq.cas import reset_cas
+from saq.rate_limit import reset_connection as reset_rate_limit_connection
 from saq.signatures.yara_inventory import reset_yara_inventory
 from saq.shutdown import reset_shutdown_coordinator
 from saq.storage.factory import reset_storage_system
@@ -403,6 +404,8 @@ def global_function_setup(request):
     # afterwards. exactly the same hazard as the tracking files above, and the same fix.
     reset_storage_system()
     reset_cas()
+    # the rate limits' redis connection is cached per process, and a test points it at a fake
+    reset_rate_limit_connection()
     reset_yara_inventory()
     # a test that reaches get_shutdown_coordinator() in this process (supervise_shutdown(),
     # the engine controller loop) leaves the coordinator behind, and every engine a later
