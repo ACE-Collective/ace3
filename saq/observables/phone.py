@@ -3,7 +3,6 @@ from typing import Optional
 
 from saq.analysis.observable import Observable
 from saq.constants import F_PHONE_NUMBER
-from saq.observables.base import ObservableValueError
 
 
 # digits plus the separators a written number uses; a value with letters in it is not a phone number
@@ -44,20 +43,6 @@ class PhoneNumberObservable(Observable):
     def __init__(self, *args, **kwargs):
         super().__init__(F_PHONE_NUMBER, *args, **kwargs)
 
-    @Observable.value.setter
-    def value(self, new_value):
-        normalized = normalize_phone_number(new_value)
-        if normalized is None:
-            raise ObservableValueError(f"{new_value} does not parse as a phone number")
-
-        self._value = normalized
-
-    # lookups (get_observable_by_spec) and exclusions pass the raw value they were given,
-    # so it is compared in canonical form, falling back to as-is when it does not parse
-    def _compare_value(self, other_value):
-        if isinstance(other_value, str):
-            other_value = normalize_phone_number(other_value) or other_value
-        return self.value == other_value
-
-    def matches(self, value):
-        return self._compare_value(value)
+    @classmethod
+    def normalize_value(cls, value):
+        return normalize_phone_number(value)
