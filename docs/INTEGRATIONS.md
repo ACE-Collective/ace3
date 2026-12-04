@@ -67,6 +67,13 @@ whose tests run in an image of its own, is not collected. The suite's fixtures a
 `tests/harness.py`, a plugin that the root `conftest.py` loads, so they apply to an integration's
 tests as they do to core's. A `conftest.py` in the integration's `tests/` adds fixtures of its own.
 
+A warning the integration's dependencies emit that it cannot fix (a deprecation in the library's
+latest release) is filtered in `tests/filterwarnings.txt`: one entry per line in the syntax of
+`filterwarnings` in `pytest.ini`, `#` for comments. `tests/harness.py` adds them when the session
+starts, before collection. Don't add them in the integration's `conftest.py`: that loads only when
+the integration's own tests are collected, and core tests import integration code too (the hunt
+types, analysis modules and API routes it registers).
+
 pytest names an integration's test module by its path from the checkout root,
 `integrations.NAME.tests.test_x` (`consider_namespace_packages` in `pytest.ini`), so its name never
 collides with core's `tests` package or with another integration's. The test imports its own helpers

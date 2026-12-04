@@ -682,6 +682,25 @@ def pytest_sessionstart(session):
     for dir_path in INTEGRATION_DIRS:
         load_integration_component_src(str(dir_path))
 
+    add_integration_warning_filters(session.config, INTEGRATION_DIRS)
+
+INTEGRATION_WARNING_FILTERS = os.path.join("tests", "filterwarnings.txt")
+
+def add_integration_warning_filters(config, integration_dirs: list[Path]):
+    """Adds each integration's tests/filterwarnings.txt (one pytest filterwarnings entry per line, #
+    comments) to the run's filters. Core tests import integration code too, so a filter in an
+    integration's conftest.py, which loads only when that integration's tests are collected, misses
+    them. Added at session start, before collection, so it also covers what collection imports."""
+    for integration_dir in integration_dirs:
+        path = integration_dir / INTEGRATION_WARNING_FILTERS
+        if not path.is_file():
+            continue
+
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#"):
+                config.addinivalue_line("filterwarnings", line)
+
 # the integration directories as discovery finds them (a directory with an integration.md, at any depth),
 # set when the session starts, before anything is collected
 INTEGRATION_DIRS: Optional[list[Path]] = None
