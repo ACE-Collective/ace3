@@ -525,6 +525,10 @@ integration_vendor:
   blueprint from it.
 - A function that fails to import, or raises, is logged at ERROR and the GUI starts without your
   pages.
+- **A page that belongs under Signatures** gets its tile on the Signatures hub from
+  `register_signature_module(endpoint, title, description)` (`app/signatures/views/hub.py`), called
+  in the same function. Its blueprint is not the core `signatures` blueprint, so it enforces
+  `signature:read` itself, with a `before_request` like `app/signatures/views/access.py`.
 
 `integrations.example/example/src/example/app/blueprint.py` is a working example.
 

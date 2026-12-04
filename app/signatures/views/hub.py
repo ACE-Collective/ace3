@@ -42,3 +42,18 @@ def signatures_hub():
     # app/signatures/views/access.py), so no per-view decorator is needed here.
     modules = [m for m in SIGNATURE_MODULES if m["endpoint"] in current_app.view_functions]
     return render_template("signatures/hub.html", signature_modules=modules)
+
+
+def register_signature_module(endpoint: str, title: str, description: str, major: str = "signature",
+                              minor: str = "read") -> None:
+    """Adds a tile to the Signatures hub for a page outside this blueprint.
+
+    An integration calls it from its gui_blueprint function (docs/INTEGRATIONS.md), which the GUI
+    runs once when it builds the app. Registering an endpoint again replaces its tile. The tile shows
+    only to a user holding major:minor, but the page must still enforce signature:read itself: the
+    area's gate (access.py) covers only this blueprint.
+    """
+    SIGNATURE_MODULES[:] = [m for m in SIGNATURE_MODULES if m["endpoint"] != endpoint]
+    SIGNATURE_MODULES.append(
+        {"endpoint": endpoint, "title": title, "description": description, "major": major, "minor": minor}
+    )

@@ -13,6 +13,7 @@ from flask import url_for
 from sqlalchemy import select
 
 from aceapi_v2.svs.yara.validations.service import report_path
+from app.signatures.views import hub as hub_views
 from app.signatures.views.hub import SIGNATURE_MODULES
 from saq.constants import QUEUE_DEFAULT
 from saq.database.model import SavedFilter, User
@@ -150,6 +151,33 @@ class TestSignaturesPages:
         with app.test_client() as client:
             _login(client, signature_purger)
             assert b'data-can-purge="true"' in client.get(url_for("signatures.yara_qa")).data
+
+
+class TestRegisteredModules:
+    """register_signature_module(): an integration's page gets a tile beside the core ones."""
+
+    def test_a_registered_module_replaces_the_tile_of_its_endpoint(self, app, signature_reader, monkeypatch):
+        monkeypatch.setattr(hub_views, "SIGNATURE_MODULES", list(hub_views.SIGNATURE_MODULES))
+        hub_views.register_signature_module("signatures.yara_qa", "QA, from an integration", "registered")
+        with app.test_client() as client:
+            _login(client, signature_reader)
+            hub = client.get(url_for("signatures.signatures_hub")).data
+        assert hub.count(url_for("signatures.yara_qa").encode()) == 1
+        assert b"QA, from an integration" in hub and b"Yara QA Results" not in hub
+
+    def test_a_module_whose_endpoint_is_not_registered_is_not_shown(self, app, signature_reader, monkeypatch):
+        monkeypatch.setattr(hub_views, "SIGNATURE_MODULES", list(hub_views.SIGNATURE_MODULES))
+        hub_views.register_signature_module("not_installed.index", "Not installed", "no such page")
+        with app.test_client() as client:
+            _login(client, signature_reader)
+            assert b"Not installed" not in client.get(url_for("signatures.signatures_hub")).data
+
+    def test_the_tile_follows_its_permission(self, app, signature_reader, monkeypatch):
+        monkeypatch.setattr(hub_views, "SIGNATURE_MODULES", list(hub_views.SIGNATURE_MODULES))
+        hub_views.register_signature_module("signatures.yara_qa", "Needs svs admin", "gated", "svs", "admin")
+        with app.test_client() as client:
+            _login(client, signature_reader)
+            assert b"Needs svs admin" not in client.get(url_for("signatures.signatures_hub")).data
 
 
 class TestSamplesPages:
