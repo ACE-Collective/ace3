@@ -16,6 +16,9 @@ from saq.remediation.external.types import (
 from saq.remediation.external.worker import MAX_RATE_LIMIT_PAUSE_SECONDS, ExternalRemediationCheckWorker
 from tests.saq.remediation.external.conftest import FakeProbe
 
+# a row as the collector hands it to a worker: the worker's writes must carry this lock to land
+COLLECTED = dict(status="IN_PROGRESS", lock="collector-lock", lock_time=datetime(2026, 12, 1, 12, 0, 0))
+
 
 def _work_item_from(check, max_retries=3, context=None):
     return CheckWorkItem(
@@ -28,6 +31,7 @@ def _work_item_from(check, max_retries=3, context=None):
         max_retries=max_retries,
         deadline=check.deadline,
         context=context,
+        lock=check.lock,
     )
 
 
@@ -148,13 +152,14 @@ def test_worker_expired_does_not_call_probe(make_check):
     probe = FakeProbe(outcome_factory=lambda t: pytest.fail("probe must not be called"))
     worker = ExternalRemediationCheckWorker(probe)
 
-    check = make_check(deadline=datetime.now(timezone.utc) - timedelta(seconds=1))
+    check = make_check(deadline=datetime.now(timezone.utc) - timedelta(seconds=1), **COLLECTED)
     worker.process(_work_item_from(check))
 
     db = get_db()
     db.refresh(check)
     assert check.status == CheckStatus.COMPLETED.value
     assert check.result == CheckResult.EXPIRED.value
+    assert check.lock is None
     assert probe.calls == []
 
 
@@ -202,7 +207,7 @@ def test_worker_superseded_by_sibling_probe_confirmation(make_check):
     make_check(probe_name="other_probe", observable_value=value,
                status="COMPLETED", result=CheckResult.CONFIRMED.value,
                update_time=datetime.now(timezone.utc) - timedelta(hours=2))
-    check = make_check(observable_value=value)
+    check = make_check(observable_value=value, **COLLECTED)
 
     worker.process(_work_item_from(check))
 
@@ -210,6 +215,7 @@ def test_worker_superseded_by_sibling_probe_confirmation(make_check):
     db.refresh(check)
     assert check.status == CheckStatus.COMPLETED.value
     assert check.result == CheckResult.SUPERSEDED.value
+    assert check.lock is None
     assert "other_probe" in check.result_message
     assert probe.calls == []
 
@@ -446,6 +452,37 @@ def test_worker_waits_out_rate_limit_pause_before_calling_the_vendor_again(make_
     assert second.retry_count == 1
 
 
+@pytest.mark.integration
+def test_worker_whose_row_was_taken_back_leaves_it_to_its_new_holder(make_check):
+    # the collector re-locked the row after lock_timeout_seconds while this worker was still probing
+    probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(not_found=True))
+    worker = ExternalRemediationCheckWorker(probe)
+    check = make_check(status="IN_PROGRESS", lock="new-holder", lock_time=datetime(2026, 12, 1, 12, 0, 0))
+    work = _work_item_from(check).model_copy(update={"lock": "taken-back"})
+
+    worker.process(work)
+
+    get_db().expire_all()
+    get_db().refresh(check)
+    assert len(probe.calls) == 1
+    assert (check.status, check.lock, check.result, check.retry_count) == ("IN_PROGRESS", "new-holder", None, 0)
+
+
+@pytest.mark.integration
+def test_worker_logs_no_verdict_its_row_refused(make_check, caplog):
+    # a NOT_FOUND line from the node whose result was discarded would contradict the new holder's
+    probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(not_found=True))
+    worker = ExternalRemediationCheckWorker(probe)
+    check = make_check(status="IN_PROGRESS", lock="new-holder", lock_time=datetime(2026, 12, 1, 12, 0, 0))
+    work = _work_item_from(check).model_copy(update={"lock": "taken-back"})
+
+    with caplog.at_level(logging.INFO):
+        worker.process(work)
+
+    assert len(probe.calls) == 1
+    assert not [r for r in caplog.records if r.getMessage().startswith("NOT_FOUND ")]
+
+
 class _Clock:
     """Stands in for the worker module's ``datetime``: ``now()`` answers a time the test moves."""
 
@@ -501,13 +538,14 @@ def test_worker_expires_a_row_whose_deadline_passed_during_a_pause(make_check, c
     worker.shutdown_event = _ClockEvent(clock)
     worker.process(_work_item_from(make_check()))
 
-    check = make_check(deadline=clock.t + timedelta(seconds=60))
+    check = make_check(deadline=clock.t + timedelta(seconds=60), **COLLECTED)
     worker.process(_work_item_from(check))
 
     get_db().refresh(check)
     assert len(probe.calls) == 1
     assert check.status == CheckStatus.COMPLETED.value
     assert check.result == CheckResult.EXPIRED.value
+    assert check.lock is None
 
 
 @pytest.mark.integration
