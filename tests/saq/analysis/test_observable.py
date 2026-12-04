@@ -386,7 +386,7 @@ def test_phone_number_observable_normalized(value):
     assert observable.value == '+12025550143'
 
 @pytest.mark.unit
-@pytest.mark.parametrize('value', ['+44 20 7946 0958', '+442079460958'])
+@pytest.mark.parametrize('value', ['+44 20 7946 0958', '+442079460958', '+44 (0) 20 7946 0958', '+44(0)2079460958'])
 def test_phone_number_observable_international(value):
     root = create_root_analysis()
     assert root.add_observable_by_spec(F_PHONE_NUMBER, value).value == '+442079460958'

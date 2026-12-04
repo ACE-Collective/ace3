@@ -9,6 +9,8 @@ from saq.constants import F_PHONE_NUMBER
 RE_PHONE_CHARS = re.compile(r'^\+?[\d\s().\-]+$')
 # NANP: area code and exchange both start with 2-9
 RE_NANP = re.compile(r'^[2-9]\d\d[2-9]\d{6}$')
+# '+44 (0) 20 ...': the trunk 0 is dialed only from inside the country and is not part of the E.164 number
+RE_TRUNK_ZERO = re.compile(r'\(\s*0\s*\)')
 
 
 def normalize_phone_number(value: str) -> Optional[str]:
@@ -20,6 +22,9 @@ def normalize_phone_number(value: str) -> Optional[str]:
     value = value.strip()
     if not RE_PHONE_CHARS.match(value):
         return None
+
+    if value.startswith('+'):
+        value = RE_TRUNK_ZERO.sub('', value)
 
     digits = re.sub(r'\D', '', value)
     if not digits:
