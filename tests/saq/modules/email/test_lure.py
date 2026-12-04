@@ -4,6 +4,7 @@ import os
 import time
 from email.message import EmailMessage
 from pathlib import Path
+from urllib.parse import quote
 
 import pikepdf
 import pytest
@@ -194,6 +195,16 @@ def test_crawled_runner_up_is_on_another_domain():
 
     # crawling a second link on the primary's domain shows nothing new
     assert crawled_runner_up(ranked, LureURLSettings(crawl_runner_up_within=50)) is None
+
+
+@pytest.mark.unit
+def test_crawled_runner_up_needs_the_min_primary_score():
+    root = RootAnalysis()
+    primary = _candidate(root, "https://www.example.org/1", [SOURCE_BODY], score=5)
+    # a footer link on another domain, within the window but below min_primary_score
+    footer = _candidate(root, "https://mail.example.net/unsubscribe", [SOURCE_BODY], score=-5)
+
+    assert crawled_runner_up([primary, footer], LureURLSettings(crawl_runner_up_within=50)) is None
 
 
 @pytest.mark.unit
@@ -1663,6 +1674,21 @@ def test_engine_utm_signature_row_is_not_the_lure(root_analysis, tmp_path):
     assert analysis.primary["url"] == CALENDAR_LURE
     candidates = {c["url"]: c for c in analysis.candidates}
     assert "in a signature block" in candidates["https://social.example.org/x?utm_medium=Email_Signature"]["reasons"]
+
+
+@pytest.mark.integration
+def test_engine_wrapped_utm_signature_row_is_not_the_lure(root_analysis, tmp_path):
+    # Safelinks encodes the profile link, and its utm_source, inside its own query
+    profile = "https://social.example.org/x?utm_source=signature"
+    wrapper = f"https://nam01.safelinks.protection.outlook.com/?url={quote(profile, safe='')}&data=05&reserved=0"
+    html = SIGNATURE_UTM_HTML.replace("https://social.example.org/x?utm_medium=Email_Signature", wrapper)
+
+    root, analysis = _analyze(root_analysis, tmp_path, _message("calendar sync", html=html),
+                              ("protected_url_analyzer",))
+
+    assert analysis.primary["url"] == CALENDAR_LURE
+    candidates = {c["url"]: c for c in analysis.candidates}
+    assert "in a signature block" in candidates[profile]["reasons"]
 
 
 FORM_ENDPOINT = "https://collect.example.net/post.php"

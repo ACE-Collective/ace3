@@ -102,7 +102,8 @@ line; `<b>` and `<span>` do not), to tell where each link is in a thread:
   never starts a sign-off; in a plain text body, a line of URLs only is link text.
 - A link whose `utm_source` or `utm_medium` contains `signature` is in a signature block whatever
   the lines around it say, because a spoofed company signature often has no sign-off line above
-  its row of profile links.
+  its row of profile links. A link wrapped by a protected URL is checked after unwrapping, since
+  the wrapper encodes the tag inside its own query.
 - The text of the newest message, the part before its signature and before the first quoted
   message, is what `attachment_reference_keywords` is matched against, as whole words, so the
   "open attachments" of an external sender banner and the "any attachments" of a confidentiality

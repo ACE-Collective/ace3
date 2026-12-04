@@ -781,6 +781,8 @@ class CandidateCollector:
                     candidate.signature, candidate.quoted = candidate.anchor.signature, candidate.anchor.quoted
                 else:
                     candidate.signature, candidate.quoted = _lookup(text_urls, keys) or (False, False)
+                # a wrapped link's utm tag is encoded inside the wrapper's query, so the body saw only the wrapper
+                candidate.signature = candidate.signature or is_signature_url(candidate.observable.value)
             if candidate.anchor is None and candidate.pdf_link:
                 pdf_link = _lookup(self.pdf_links, keys)
                 if pdf_link:
