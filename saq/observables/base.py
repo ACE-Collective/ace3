@@ -1,9 +1,7 @@
 import unicodedata
-from saq.analysis.observable import Observable
+# ObservableValueError is defined beside Observable, whose value setter raises it, and stays importable from here
+from saq.analysis.observable import Observable, ObservableValueError
 
-
-class ObservableValueError(ValueError):
-    pass
 
 class DefaultObservable(Observable):
     """If an observable type does not match a known type then this class is used to represent it."""
