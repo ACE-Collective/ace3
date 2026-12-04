@@ -109,7 +109,7 @@ class AnalysisTreePersistenceManager:
             json_data: Dictionary containing serialized observable registry data
             inject_managers: If True, injects managers into observables after deserialization
         """
-        ObservableRegistrySerializer.deserialize(self.observable_registry, json_data)
+        ObservableRegistrySerializer.deserialize(self.observable_registry, json_data, root_uuid=self.root_analysis.uuid)
 
         if inject_managers:
             # inject managers into observables

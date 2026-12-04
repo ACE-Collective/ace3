@@ -10,7 +10,7 @@ from saq.configuration.config import get_config
 from saq.configuration.schema import ObservableTypesConfig
 from saq.constants import (F_AWS_ACCOUNT_ID, F_EMAIL_ADDRESS, F_EMAIL_DELIVERY, F_EMAIL_FIRST_HOP_IP, F_FILE_LOCATION, F_FQDN,
                            F_IP, F_IP_CONVERSATION, F_IP_FULL_CONVERSATION, F_IPV4, F_IPV4_CONVERSATION,
-                           F_IPV4_FULL_CONVERSATION, F_MAC_ADDRESS, F_MESSAGE_ID, F_TEST, F_URL, F_YARA_STRING)
+                           F_IPV4_FULL_CONVERSATION, F_MAC_ADDRESS, F_MESSAGE_ID, F_PHONE_NUMBER, F_TEST, F_URL, F_YARA_STRING)
 from saq.observables.base import CaselessObservable, DefaultObservable
 from saq.observables.file import FileObservable
 from saq.observables.generator import create_observable, create_observable_from_dict, get_observable_class
@@ -108,6 +108,7 @@ _SAMPLE_VALUES = {
     F_IPV4_FULL_CONVERSATION: "192.0.2.1:1234:192.0.2.2:443",
     F_MAC_ADDRESS: "00:11:22:33:44:55",
     F_MESSAGE_ID: "<message@example.com>",
+    F_PHONE_NUMBER: "+12025550143",
     F_YARA_STRING: "rule:$string",
 }
 

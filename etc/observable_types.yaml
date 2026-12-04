@@ -288,6 +288,10 @@ types:
     description: "path to a pcap formatted file *** DEPRECATED (use F_FILE instead)"
     deprecated: true
 
+  phone_number:
+    default_display_type: "Phone Number"
+    description: "Phone number in E.164 format (e.g. +18005551212); values are normalized to it"
+
   pp_campaign_id:
     description: "Proofpoint Campaign ID"
 
