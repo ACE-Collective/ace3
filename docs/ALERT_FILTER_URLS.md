@@ -54,6 +54,9 @@ of one: an email remediator (`remediator_*`, matched on `remediation.name`) or a
 (`external_remediation_probe_*`, matched on `external_remediation_check.probe_name`). The state is
 then read from that source's rows alone, so an alert whose removal by ACE failed and a probe then
 confirmed is `remediated` for `Any`, `failed` for the remediator and `remediated` for the probe.
+A probe's SUPERSEDED rows are not among its rows: the probe was still watching when another probe
+or ACE confirmed the email, and it stopped. So a probe is never credited with another source's
+removal, and an alert whose only rows from a probe are SUPERSEDED is `none` for that probe.
 The editor lists `Any` and the sources configured now; a source that is no longer configured still
 matches its old rows. The state is one of:
 

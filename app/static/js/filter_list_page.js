@@ -1,5 +1,5 @@
 // A filtered, sorted, paged list screen built as a shell over the API (docs/SVS.md, Part 5): the
-// Signatures -> Samples and Validations pages, Remediations and File Collections.
+// Signatures -> Samples, Validations and Tuning pages, Remediations and File Collections.
 //
 // The screen's filters are the {name, inverted, values} entries of a filter screen
 // (saq/gui/filter_screens.py). The controller reads the screen's descriptor from

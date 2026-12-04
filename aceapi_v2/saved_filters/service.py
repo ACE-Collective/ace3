@@ -31,6 +31,7 @@ from saq.gui.filter_screens import (
     FILE_COLLECTIONS_SCREEN,
     FILTER_SCREENS,
     REMEDIATIONS_SCREEN,
+    SIGNATURE_TUNING_SCREEN,
     SVS_COVERAGE_SCREEN,
     SVS_RUNS_SCREEN,
     SVS_SAMPLES_SCREEN,
@@ -205,6 +206,26 @@ DEFAULT_SVS_WORKLIST_SAVED_FILTERS = (
     },
 )
 
+# What a user starts with on the signature tuning screen (docs/SIGNATURE_TUNING.md, *GUI*). With no
+# filter the screen lists the queue, so these are the two lists the queue leaves out: what became
+# of the requests that were answered, and every signature ever queued.
+DEFAULT_SIGNATURE_TUNING_SAVED_FILTERS = (
+    {
+        "name": "Closed",
+        "description": "Signatures that were tuned or declined",
+        "filters": [
+            {"name": "State", "inverted": False, "values": ["tuned", "declined"]},
+        ],
+    },
+    {
+        "name": "All",
+        "description": "Every signature ever queued, in any state, with or without a live request",
+        "filters": [
+            {"name": "State", "inverted": False, "values": ["open", "in_progress", "tuned", "declined"]},
+        ],
+    },
+)
+
 # What a user starts with on the File Collections screen: the same two lists
 DEFAULT_FILE_COLLECTION_SAVED_FILTERS = (
     {
@@ -232,6 +253,7 @@ DEFAULT_SAVED_FILTERS = {
     SVS_COVERAGE_SCREEN.name: DEFAULT_SVS_COVERAGE_SAVED_FILTERS,
     SVS_WORKLIST_SCREEN.name: DEFAULT_SVS_WORKLIST_SAVED_FILTERS,
     SVS_TESTS_SCREEN.name: DEFAULT_SVS_TEST_SAVED_FILTERS,
+    SIGNATURE_TUNING_SCREEN.name: DEFAULT_SIGNATURE_TUNING_SAVED_FILTERS,
     REMEDIATIONS_SCREEN.name: DEFAULT_REMEDIATION_SAVED_FILTERS,
     FILE_COLLECTIONS_SCREEN.name: DEFAULT_FILE_COLLECTION_SAVED_FILTERS,
 }

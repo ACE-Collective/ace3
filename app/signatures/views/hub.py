@@ -26,6 +26,13 @@ SIGNATURE_MODULES = [
         "major": "signature",
         "minor": "read",
     },
+    {
+        "endpoint": "signatures.tuning",
+        "title": "Tuning",
+        "description": "Signatures analysts asked to have tuned after dispositioning alerts as false positives, and what became of each request.",
+        "major": "signature",
+        "minor": "read",
+    },
 ]
 
 

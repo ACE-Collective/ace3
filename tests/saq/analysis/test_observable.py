@@ -3,12 +3,14 @@ import datetime
 import pytest
 
 from saq.analysis.analysis import Analysis
-from saq.analysis.observable import get_observable_type_expiration_time
+from saq.analysis.observable import Observable, get_observable_type_expiration_time
 from saq.analysis.root import RootAnalysis, load_root
 from saq.configuration import get_config
 from saq.constants import DISPOSITION_DELIVERY, F_ASSET, F_EMAIL_ADDRESS, F_EMAIL_DELIVERY, F_EMAIL_FROM, F_FILE, F_FILE_LOCATION, F_FILE_NAME, F_FILE_PATH, F_FQDN, F_HOSTNAME, F_INDICATOR, F_IP, F_MAC_ADDRESS, F_MD5, F_MESSAGE_ID, F_PHONE_NUMBER, F_SHA256, F_SNORT_SIGNATURE, F_TEST, F_URL, F_USER, F_YARA_RULE, create_email_delivery
 from saq.database import get_db
 from saq.observables import create_observable
+from saq.observables.base import ObservableValueError
+from saq.observables.network.layer2 import MacAddressObservable
 from tests.saq.helpers import create_root_analysis, person
 
 
@@ -323,6 +325,57 @@ def test_invalid_mac_observable():
     root = create_root_analysis()
     observable = root.add_observable_by_spec(F_MAC_ADDRESS, '00112233445Z')
     assert observable is None
+
+class DigitsObservable(Observable):
+    """A type with many notations for one value: only its digits count."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(F_TEST, *args, **kwargs)
+
+    @classmethod
+    def normalize_value(cls, value):
+        return ''.join(c for c in value if c.isdigit()) or None
+
+@pytest.mark.unit
+def test_normalize_value_applied_on_set():
+    observable = DigitsObservable('(555) 123-4567')
+    assert observable.value == '5551234567'
+    observable.value = '555.987.6543'
+    assert observable.value == '5559876543'
+
+@pytest.mark.unit
+def test_normalize_value_none_rejects_the_value():
+    with pytest.raises(ObservableValueError):
+        DigitsObservable('no digits here')
+
+@pytest.mark.unit
+def test_normalize_value_applied_on_lookup():
+    root = create_root_analysis()
+    observable = root.add_observable(DigitsObservable('555-123-4567'))
+    assert root.get_observable_by_spec(F_TEST, '(555) 123 4567') is observable
+    assert root.get_observable_by_spec(F_TEST, '555-123-4568') is None
+    assert root.get_observable_by_spec(F_TEST, 'no digits here') is None
+
+@pytest.mark.unit
+def test_normalize_value_applied_on_matches():
+    observable = DigitsObservable('555-123-4567')
+    assert observable.matches('(555) 123 4567')
+    assert not observable.matches('555-123-4568')
+    assert not observable.matches('no digits here')
+    # a value that is not a string is compared as-is, never handed to the hook
+    assert not observable.matches(None)
+
+@pytest.mark.unit
+def test_default_normalize_value_keeps_the_value():
+    observable = Observable(F_TEST, ' Mixed Case ')
+    assert observable.value == ' Mixed Case '
+    assert observable.matches(' Mixed Case ')
+    assert not observable.matches('mixed case')
+    assert Observable(F_TEST).value is None
+
+@pytest.mark.unit
+def test_mac_observable_normalizes_through_the_hook():
+    assert MacAddressObservable.normalize_value('00:11:22:AA:BB:CC') == '00-11-22-aa-bb-cc'
+    assert MacAddressObservable.normalize_value('not a mac') is None
 
 @pytest.mark.unit
 @pytest.mark.parametrize('value', [

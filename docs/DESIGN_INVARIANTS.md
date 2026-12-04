@@ -181,6 +181,12 @@ is written there, change the tag to point at it.
   `saq/analysis/observable.py::Observable.__eq__` and
   `saq/observables/file.py::FileObservable.__eq__`.
   [docs/OBSERVABLE_TYPE_INHERITANCE.md]
+- **A type's canonical form is its `normalize_value()`.** The base value setter stores it (and
+  raises `ObservableValueError` when it returns None), and the base `_compare_value` and
+  `matches` put the other side in it, so dedup, `get_observable_by_spec` and exclusions agree.
+  A class that overrides the setter, `_compare_value` or `matches` instead (most types still
+  do) is outside the hook and keeps them consistent itself. See
+  `saq/analysis/observable.py::Observable.normalize_value`. [#1401]
 - **Database identity is (type, sha256 of the UTF-8 value with errors ignored); a file uses its
   content hash.** Changing a type's normalization or its type string orphans its detections,
   comments and mappings. See `saq/analysis/observable.py::Observable._initialize_sha256_hasher`,
@@ -266,6 +272,14 @@ is written there, change the tag to point at it.
   file collection therefore need one instance per cluster. A queue service releases a row only
   where the row still holds the collector's lock. See
   `saq/queue_service.py::QueueCollector.collect_work_items`. [docs/SERVICES.md; #1213]
+- **An external remediation check is written only by the caller that owns it.** The worker owns
+  a row while it still holds the lock the collector gave it; a caller with no lock (an analysis
+  module probing synchronously) owns it only while no worker holds it and it is unfinished. Every
+  write in `persistence.py` carries that condition and returns whether it landed, so none of them
+  overwrites a module's verdict, a worker's outcome or a finished check. The collector's own lock
+  UPDATE (`QueueCollector.collect_work_items`) is not conditional: a module verdict that lands
+  between its SELECT and its UPDATE is reopened and then overwritten by the worker, until #1213
+  makes it so. See `saq/remediation/external/persistence.py::_owned_by`. [#1404]
 
 ## 7. Engine: one work item
 
@@ -758,7 +772,7 @@ is written there, change the tag to point at it.
 - **An alert's remediation state is computed in exactly two places, which must agree: the
   Remediation column's Python and the Remediation filter's SQL.** A probe's target the alert does
   not map never takes ACE's remediation rows in the SQL, and a filter that names a source reads
-  only that remediator's or probe's rows. See
+  only that remediator's or probe's rows, less the probe's SUPERSEDED rows. See
   `saq/remediation/coverage.py::RemediationCoverage.filter_value` and
   `saq/remediation/coverage.py::remediation_filter_value`;
   `tests/saq/remediation/test_coverage.py::test_the_filter_agrees_with_the_column` pins it.

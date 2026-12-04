@@ -1,7 +1,7 @@
 """Redis-backed rate limiting for the AI investigation API.
 
 Three per-backend controls, all enforced across every uvicorn worker via shared Redis state
-(REDIS_DB_AI_RATE_LIMIT):
+(REDIS_DB_RATE_LIMIT):
 
 * concurrency -- a crash-safe token semaphore on a sorted set: acquire atomically reaps entries
   older than the backend's max query timeout (slots leaked by a killed worker), checks the cap,
@@ -24,7 +24,7 @@ import redis as redis_module
 
 from saq.configuration.config import get_config
 from saq.configuration.schema import AIQueryBackendLimits
-from saq.constants import REDIS_DB_AI_RATE_LIMIT
+from saq.constants import REDIS_DB_RATE_LIMIT
 from saq.redis_client import get_redis_connection
 
 # grace added to a slot's lifetime beyond the backend's max query timeout before the reaper may
@@ -70,7 +70,7 @@ class AIRateLimiter:
 
     def _redis(self):
         if self._connection is None:
-            self._connection = get_redis_connection(REDIS_DB_AI_RATE_LIMIT)
+            self._connection = get_redis_connection(REDIS_DB_RATE_LIMIT)
             self._acquire_script = self._connection.register_script(ACQUIRE_SCRIPT)
         return self._connection
 

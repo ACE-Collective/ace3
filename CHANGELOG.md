@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project (tries to) adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.151] - 2026-12-03
+
+- [Remediation filter: don't credit a probe with another source's removal](https://github.com/ACE-Collective/ace3/pull/1396)
+
+## [3.0.150] - 2026-12-03
+
+- [Index the targets find_superseding_confirmation looks up](https://github.com/ACE-Collective/ace3/pull/1394)
+
+## [3.0.149] - 2026-12-02
+
+- [Accept underscores in fqdn observable values](https://github.com/ACE-Collective/ace3/pull/1392)
+- [Add a Signatures → Tuning page listing the signature tuning queue](https://github.com/ACE-Collective/ace3/pull/1389)
+- [List the alert's signatures and their tuning status in the disposition dialog](https://github.com/ACE-Collective/ace3/pull/1386)
+- [Add a signature tuning queue that analysts fill when they disposition an alert as FP](https://github.com/ACE-Collective/ace3/pull/1384)
+
 ## [3.0.148] - 2026-12-01
 
 - [Let the remediation filter test run beside an integration's remediators](https://github.com/ACE-Collective/ace3/pull/1379)

@@ -13,8 +13,11 @@ from saq.remediation.external.types import (
     CheckWorkItem,
     ProbeOutcome,
 )
-from saq.remediation.external.worker import ExternalRemediationCheckWorker
+from saq.remediation.external.worker import MAX_RATE_LIMIT_PAUSE_SECONDS, ExternalRemediationCheckWorker
 from tests.saq.remediation.external.conftest import FakeProbe
+
+# a row as the collector hands it to a worker: the worker's writes must carry this lock to land
+COLLECTED = dict(status="IN_PROGRESS", lock="collector-lock", lock_time=datetime(2026, 12, 1, 12, 0, 0))
 
 
 def _work_item_from(check, max_retries=3, context=None):
@@ -28,6 +31,7 @@ def _work_item_from(check, max_retries=3, context=None):
         max_retries=max_retries,
         deadline=check.deadline,
         context=context,
+        lock=check.lock,
     )
 
 
@@ -148,13 +152,14 @@ def test_worker_expired_does_not_call_probe(make_check):
     probe = FakeProbe(outcome_factory=lambda t: pytest.fail("probe must not be called"))
     worker = ExternalRemediationCheckWorker(probe)
 
-    check = make_check(deadline=datetime.now(timezone.utc) - timedelta(seconds=1))
+    check = make_check(deadline=datetime.now(timezone.utc) - timedelta(seconds=1), **COLLECTED)
     worker.process(_work_item_from(check))
 
     db = get_db()
     db.refresh(check)
     assert check.status == CheckStatus.COMPLETED.value
     assert check.result == CheckResult.EXPIRED.value
+    assert check.lock is None
     assert probe.calls == []
 
 
@@ -202,7 +207,7 @@ def test_worker_superseded_by_sibling_probe_confirmation(make_check):
     make_check(probe_name="other_probe", observable_value=value,
                status="COMPLETED", result=CheckResult.CONFIRMED.value,
                update_time=datetime.now(timezone.utc) - timedelta(hours=2))
-    check = make_check(observable_value=value)
+    check = make_check(observable_value=value, **COLLECTED)
 
     worker.process(_work_item_from(check))
 
@@ -210,6 +215,7 @@ def test_worker_superseded_by_sibling_probe_confirmation(make_check):
     db.refresh(check)
     assert check.status == CheckStatus.COMPLETED.value
     assert check.result == CheckResult.SUPERSEDED.value
+    assert check.lock is None
     assert "other_probe" in check.result_message
     assert probe.calls == []
 
@@ -380,3 +386,221 @@ def test_worker_loop_recovers_after_failed_commit(make_check, caplog):
     assert any(f"external remediation check {first.id} " in r.getMessage() and r.alert_uuid == first.alert_uuid for r in errors)
 
 
+
+
+class _RecordingEvent:
+    """Stands in for the worker's shutdown event: records how long the worker waited and answers
+    whether the service began stopping during the wait."""
+
+    def __init__(self, stopping: bool = False):
+        self.stopping = stopping
+        self.waits: list[float] = []
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        return self.stopping
+
+    def is_set(self):
+        return self.stopping
+
+    def set(self):
+        self.stopping = True
+
+
+@pytest.mark.integration
+def test_worker_rate_limited_releases_row_without_using_an_attempt(make_check, caplog):
+    caplog.set_level(logging.INFO)
+    probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(rate_limited_seconds=61, message="HTTP 429"))
+    worker = ExternalRemediationCheckWorker(probe)
+
+    updated = datetime(2026, 12, 1, 12, 0, 0)
+    check = make_check(retry_count=2, max_retries=3, update_time=updated, status="IN_PROGRESS",
+                       lock="some-lock", lock_time=updated)
+    worker.process(_work_item_from(check, max_retries=3))
+
+    db = get_db()
+    db.refresh(check)
+    # the vendor never looked at the target: back in the queue, unlocked, the attempt not counted
+    # (at 2 of 3, a counted attempt would have finalized the row), the backoff clock untouched
+    assert check.status == CheckStatus.NEW.value
+    assert check.result is None
+    assert check.lock is None
+    assert check.retry_count == 2
+    assert check.update_time == updated
+    assert check.result_message == "HTTP 429"
+    assert any("RATE_LIMITED fake_probe" in r.getMessage() and "61 seconds" in r.getMessage()
+               for r in caplog.records)
+
+
+@pytest.mark.integration
+def test_worker_waits_out_rate_limit_pause_before_calling_the_vendor_again(make_check):
+    outcomes = iter([ProbeOutcome(rate_limited_seconds=30), ProbeOutcome(pending=True, message="not yet")])
+    probe = FakeProbe(outcome_factory=lambda t: next(outcomes))
+    worker = ExternalRemediationCheckWorker(probe)
+    worker.shutdown_event = _RecordingEvent()
+
+    worker.process(_work_item_from(make_check()))
+    assert worker.shutdown_event.waits == []  # nothing to wait out before the first call
+
+    second = make_check()
+    worker.process(_work_item_from(second))
+
+    assert len(worker.shutdown_event.waits) == 1
+    assert 25 < worker.shutdown_event.waits[0] <= 30
+    assert len(probe.calls) == 2
+    get_db().refresh(second)
+    assert second.retry_count == 1
+
+
+@pytest.mark.integration
+def test_worker_whose_row_was_taken_back_leaves_it_to_its_new_holder(make_check):
+    # the collector re-locked the row after lock_timeout_seconds while this worker was still probing
+    probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(not_found=True))
+    worker = ExternalRemediationCheckWorker(probe)
+    check = make_check(status="IN_PROGRESS", lock="new-holder", lock_time=datetime(2026, 12, 1, 12, 0, 0))
+    work = _work_item_from(check).model_copy(update={"lock": "taken-back"})
+
+    worker.process(work)
+
+    get_db().expire_all()
+    get_db().refresh(check)
+    assert len(probe.calls) == 1
+    assert (check.status, check.lock, check.result, check.retry_count) == ("IN_PROGRESS", "new-holder", None, 0)
+
+
+@pytest.mark.integration
+def test_worker_logs_no_verdict_its_row_refused(make_check, caplog):
+    # a NOT_FOUND line from the node whose result was discarded would contradict the new holder's
+    probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(not_found=True))
+    worker = ExternalRemediationCheckWorker(probe)
+    check = make_check(status="IN_PROGRESS", lock="new-holder", lock_time=datetime(2026, 12, 1, 12, 0, 0))
+    work = _work_item_from(check).model_copy(update={"lock": "taken-back"})
+
+    with caplog.at_level(logging.INFO):
+        worker.process(work)
+
+    assert len(probe.calls) == 1
+    assert not [r for r in caplog.records if r.getMessage().startswith("NOT_FOUND ")]
+
+
+class _Clock:
+    """Stands in for the worker module's ``datetime``: ``now()`` answers a time the test moves."""
+
+    def __init__(self, t: datetime):
+        self.t = t
+
+    def now(self, tz=None):
+        return self.t
+
+
+class _ClockEvent(_RecordingEvent):
+    """A shutdown event whose wait moves the clock on by the time waited, as a real wait would."""
+
+    def __init__(self, clock: _Clock):
+        super().__init__()
+        self.clock = clock
+
+    def wait(self, timeout=None):
+        self.clock.t += timedelta(seconds=timeout)
+        return super().wait(timeout)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = _Clock(datetime.now(timezone.utc).replace(microsecond=0))
+    monkeypatch.setattr("saq.remediation.external.worker.datetime", clock)
+    return clock
+
+
+@pytest.mark.integration
+def test_worker_records_an_attempt_after_a_pause_at_the_time_it_was_made(make_check, clock):
+    # recorded at the time before the wait, the attempt looks as old as the pause, and the
+    # collector hands the row out again at once while the vendor is still limiting
+    outcomes = iter([ProbeOutcome(rate_limited_seconds=200), ProbeOutcome(pending=True, message="not yet")])
+    probe = FakeProbe(outcome_factory=lambda t: next(outcomes))
+    worker = ExternalRemediationCheckWorker(probe)
+    worker.shutdown_event = _ClockEvent(clock)
+    worker.process(_work_item_from(make_check()))
+
+    second = make_check()
+    worker.process(_work_item_from(second))
+
+    get_db().refresh(second)
+    assert len(probe.calls) == 2
+    # the column keeps whole seconds, rounded
+    assert abs(second.update_time.replace(tzinfo=timezone.utc) - clock.t) <= timedelta(seconds=1)
+
+
+@pytest.mark.integration
+def test_worker_expires_a_row_whose_deadline_passed_during_a_pause(make_check, clock):
+    probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(rate_limited_seconds=200))
+    worker = ExternalRemediationCheckWorker(probe)
+    worker.shutdown_event = _ClockEvent(clock)
+    worker.process(_work_item_from(make_check()))
+
+    check = make_check(deadline=clock.t + timedelta(seconds=60), **COLLECTED)
+    worker.process(_work_item_from(check))
+
+    get_db().refresh(check)
+    assert len(probe.calls) == 1
+    assert check.status == CheckStatus.COMPLETED.value
+    assert check.result == CheckResult.EXPIRED.value
+    assert check.lock is None
+
+
+@pytest.mark.integration
+def test_worker_releases_row_unattempted_when_stopping_during_pause(make_check):
+    probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(rate_limited_seconds=30))
+    worker = ExternalRemediationCheckWorker(probe)
+    worker.process(_work_item_from(make_check()))
+
+    worker.shutdown_event = _RecordingEvent(stopping=True)
+    check = make_check(retry_count=1, status="IN_PROGRESS", lock="some-lock",
+                       lock_time=datetime(2026, 12, 1, 12, 0, 0))
+    worker.process(_work_item_from(check))
+
+    assert len(probe.calls) == 1
+    get_db().refresh(check)
+    assert check.status == CheckStatus.NEW.value
+    assert check.lock is None
+    assert check.retry_count == 1
+
+
+@pytest.mark.integration
+def test_worker_caps_rate_limit_pause(make_check):
+    outcomes = iter([ProbeOutcome(rate_limited_seconds=86400), ProbeOutcome(pending=True)])
+    probe = FakeProbe(outcome_factory=lambda t: next(outcomes))
+    worker = ExternalRemediationCheckWorker(probe)
+    worker.shutdown_event = _RecordingEvent()
+
+    worker.process(_work_item_from(make_check()))
+    worker.process(_work_item_from(make_check()))
+
+    assert worker.shutdown_event.waits[0] <= MAX_RATE_LIMIT_PAUSE_SECONDS
+
+
+@pytest.mark.integration
+def test_worker_reports_a_pause_once_when_threads_are_refused_together(make_check, caplog):
+    caplog.set_level(logging.INFO)
+    outcomes = iter([ProbeOutcome(rate_limited_seconds=60), ProbeOutcome(rate_limited_seconds=59)])
+    probe = FakeProbe(outcome_factory=lambda t: next(outcomes))
+    worker = ExternalRemediationCheckWorker(probe)
+    # the second call was in flight when the first refusal started the pause
+    worker._wait_out_rate_limit_pause = lambda work: True
+
+    worker.process(_work_item_from(make_check()))
+    worker.process(_work_item_from(make_check()))
+
+    assert len([r for r in caplog.records if r.getMessage().startswith("RATE_LIMITED")]) == 1
+
+
+@pytest.mark.integration
+def test_worker_pending_log_carries_the_probe_reason(make_check, caplog):
+    caplog.set_level(logging.INFO)
+    probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(pending=True, message="not in the vendor's log yet"))
+    worker = ExternalRemediationCheckWorker(probe)
+
+    worker.process(_work_item_from(make_check()))
+
+    assert any(r.getMessage().startswith("PENDING fake_probe") and
+               r.getMessage().endswith(": not in the vendor's log yet") for r in caplog.records)

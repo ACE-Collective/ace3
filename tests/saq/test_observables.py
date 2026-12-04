@@ -1,7 +1,7 @@
 import pytest
 
 from saq.analysis import RootAnalysis, Observable
-from saq.constants import F_EMAIL_ADDRESS, F_EMAIL_DELIVERY, F_FILE_LOCATION, F_IP, F_MD5, F_MESSAGE_ID, F_SHA1, F_SHA256, F_USER, F_YARA_STRING
+from saq.constants import F_EMAIL_ADDRESS, F_EMAIL_DELIVERY, F_FILE_LOCATION, F_FQDN, F_IP, F_MD5, F_MESSAGE_ID, F_SHA1, F_SHA256, F_USER, F_YARA_STRING
 from saq.util.hashing import EMPTY_CONTENT_MD5, EMPTY_CONTENT_SHA1, EMPTY_CONTENT_SHA256
 
 @pytest.mark.parametrize('address,expected_value', [
@@ -137,3 +137,26 @@ def test_volatile():
     o = root.add_observable_by_spec(F_IP, '1.2.3.4', volatile=True)
     assert o.volatile
     assert Observable.from_json(o.json).volatile
+
+
+@pytest.mark.parametrize('value,expected_value', [
+    ('example.com', 'example.com'),
+    ('vpn_portal.example.com', 'vpn_portal.example.com'),
+    ('_dmarc.example.com', '_dmarc.example.com'),
+    ('selector1._domainkey.example.com', 'selector1._domainkey.example.com'),
+    ('_ldap._tcp.example.com', '_ldap._tcp.example.com'),
+    ('example.c_m', None),
+    ('not a domain', None),
+    ('localhost', None),
+    ('https://example.com', None),
+    ('', None),
+])
+@pytest.mark.unit
+def test_fqdn_observable(value, expected_value):
+    root = RootAnalysis()
+    o = root.add_observable_by_spec(F_FQDN, value)
+    if expected_value is None:
+        assert o is None
+    else:
+        assert o is not None
+        assert o.value == expected_value

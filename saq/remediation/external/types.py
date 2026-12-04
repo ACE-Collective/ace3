@@ -26,12 +26,13 @@ class CheckResult(Enum):
 
 
 class ProbeOutcomeKind(Enum):
-    """The five shapes a single probe attempt can return."""
+    """The six shapes a single probe attempt can return."""
     FOUND_EVENTS = "FOUND_EVENTS"           # terminal: events to persist
     NOT_FOUND = "NOT_FOUND"                 # terminal: target does not exist
     PENDING = "PENDING"                     # vendor returned nothing yet — keep polling
     TRANSIENT_ERROR = "TRANSIENT_ERROR"     # retry per backoff, count toward retry_count
     PERMANENT_ERROR = "PERMANENT_ERROR"     # terminal: record result=ERROR immediately, no retries
+    RATE_LIMITED = "RATE_LIMITED"           # vendor refused the call for its rate limit: not an attempt
 
 
 class ProbeTarget(BaseModel):
@@ -60,8 +61,9 @@ class ProbeOutcome(BaseModel):
     """A single probe attempt's result.
 
     Exactly one of ``found_events`` / ``not_found`` / ``pending`` /
-    ``transient_error`` / ``permanent_error`` describes the outcome (enforced by
-    the validator). The ``kind`` property summarizes which one.
+    ``transient_error`` / ``permanent_error`` / ``rate_limited_seconds`` describes
+    the outcome (enforced by the validator). The ``kind`` property summarizes
+    which one.
     """
     found_events: Optional[list[dict]] = Field(
         default=None,
@@ -73,6 +75,15 @@ class ProbeOutcome(BaseModel):
     permanent_error: Optional[str] = Field(
         default=None,
         description="terminal error — record result=ERROR immediately, no retries",
+    )
+    rate_limited_seconds: Optional[float] = Field(
+        default=None,
+        gt=0,
+        description=(
+            "The vendor refused the call for its rate limit and asked for this many seconds before "
+            "the next one (Retry-After). The row goes back to the queue without using an attempt, "
+            "and the probe's threads wait that long before calling the vendor again."
+        ),
     )
     message: Optional[str] = Field(
         default=None,
@@ -87,11 +98,12 @@ class ProbeOutcome(BaseModel):
             self.pending,
             self.transient_error is not None,
             self.permanent_error is not None,
+            self.rate_limited_seconds is not None,
         ]
         if sum(1 for f in set_flags if f) != 1:
             raise ValueError(
-                "ProbeOutcome must set exactly one of "
-                "found_events / not_found / pending / transient_error / permanent_error"
+                "ProbeOutcome must set exactly one of found_events / not_found / pending / "
+                "transient_error / permanent_error / rate_limited_seconds"
             )
         return self
 
@@ -105,6 +117,8 @@ class ProbeOutcome(BaseModel):
             return ProbeOutcomeKind.PENDING
         if self.permanent_error is not None:
             return ProbeOutcomeKind.PERMANENT_ERROR
+        if self.rate_limited_seconds is not None:
+            return ProbeOutcomeKind.RATE_LIMITED
         return ProbeOutcomeKind.TRANSIENT_ERROR
 
 

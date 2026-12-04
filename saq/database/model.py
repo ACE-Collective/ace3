@@ -3236,6 +3236,11 @@ class Persistence(Base):
 class Remediation(Base):
 
     __tablename__ = 'remediation'
+    __table_args__ = (
+        # find_superseding_confirmation looks a target up here before every external probe attempt;
+        # key is TEXT, so the index takes a prefix
+        Index('idx_remediation_target', 'type', 'key', mysql_length={'key': 255}),
+    )
 
     id: Mapped[int] = mapped_column(
         Integer,
@@ -3604,6 +3609,10 @@ class ExternalRemediationCheck(Base):
               mysql_length={'probe_name': 64}),
         # the external_remediation_confirmed alert automation trigger's candidate query
         Index('idx_erc_probe_result_time', 'probe_name', 'result', 'update_time'),
+        # find_superseding_confirmation's sibling lookup, which runs before every probe attempt and
+        # otherwise scans the whole table; observable_value is TEXT, so the index takes a prefix
+        Index('idx_erc_target', 'observable_type', 'observable_value',
+              mysql_length={'observable_value': 255}),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

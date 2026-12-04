@@ -243,6 +243,15 @@ would drop what the class keeps when the root is saved again. The class map is
 not part of `etc/observable_types.yaml`, because a deployment replaces that
 file with its own.
 
+A type whose values have more than one notation, or that rejects invalid
+values, overrides the classmethod `normalize_value()`. It returns the
+canonical form, or None to reject the value. Don't override the value setter,
+`_compare_value()` or `matches()` for this. The base class applies the hook
+when a value is stored, when the tree looks up an observable and when an
+exclusion is matched, so all three agree. Many existing classes still override
+the setter, so don't copy them. `MacAddressObservable`
+(`saq/observables/network/layer2.py`) is the example to follow.
+
 ### Get consistent display labels for free
 
 Before this change, getting "Mail Return Path" to appear in the UI for a
@@ -277,7 +286,7 @@ How detections are stored, matched, and exported (including the Splunk KV store 
 
 ## Observable identity
 
-Inside one analysis tree, two observables are the same observable when they have the **exact same type**, values that `_compare_value()` says are equal, and, when either one has a time, the same time (`Observable.__eq__`). Adding an observable that is already in the tree returns the existing one. A parent type and a subtype with the same value are two observables, which is what the email subtypes rely on. A file observable is the same file when it has the same sha256 (its value) and the same `file_path` (`FileObservable.__eq__`), so one content under two names is two observables.
+Inside one analysis tree, two observables are the same observable when they have the **exact same type**, values that `_compare_value()` says are equal (by default, equal in the canonical form the type's `normalize_value()` gives, so `00:11:22:aa:bb:cc` and `00-11-22-AA-BB-CC` are one `mac_address`), and, when either one has a time, the same time (`Observable.__eq__`). Adding an observable that is already in the tree returns the existing one. A parent type and a subtype with the same value are two observables, which is what the email subtypes rely on. A file observable is the same file when it has the same sha256 (its value) and the same `file_path` (`FileObservable.__eq__`), so one content under two names is two observables.
 
 ACE never stores an observable whose value is empty or only whitespace. `ObservableRegistry.record()`, which every add goes through, logs a warning and adds nothing, because generic types such as `user` do not reject an empty value themselves.
 

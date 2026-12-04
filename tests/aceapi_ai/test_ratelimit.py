@@ -17,7 +17,7 @@ from aceapi_ai.ratelimit import (
 )
 from saq.configuration.config import get_config
 from saq.configuration.schema import AIQueryBackendLimits
-from saq.constants import REDIS_DB_AI_RATE_LIMIT
+from saq.constants import REDIS_DB_RATE_LIMIT
 
 pytestmark = pytest.mark.integration
 
@@ -58,7 +58,7 @@ class TestConcurrency:
     def test_reaper_reclaims_leaked_slot(self, limiter, ai_redis):
         # a slot registered by a worker that died: present in the zset, never released
         limits = make_limits(max_concurrency=1, max_query_timeout=10)
-        connection = ai_redis(REDIS_DB_AI_RATE_LIMIT)
+        connection = ai_redis(REDIS_DB_RATE_LIMIT)
         stale_score = time.time() - (10 + STALE_SLOT_GRACE_SECONDS) - 1
         connection.zadd(f"{limiter.key_prefix}:inflight:b", {"leaked-token": stale_score})
 
@@ -68,7 +68,7 @@ class TestConcurrency:
 
     def test_fresh_slot_is_not_reaped(self, limiter, ai_redis):
         limits = make_limits(max_concurrency=1, max_query_timeout=10)
-        connection = ai_redis(REDIS_DB_AI_RATE_LIMIT)
+        connection = ai_redis(REDIS_DB_RATE_LIMIT)
         connection.zadd(f"{limiter.key_prefix}:inflight:b", {"live-token": time.time()})
 
         with pytest.raises(RateLimitExceeded):

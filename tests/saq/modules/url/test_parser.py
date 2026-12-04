@@ -45,6 +45,17 @@ def test_full_url():
 
 
 @pytest.mark.unit
+def test_underscore_in_hostname():
+    analysis = analyze("https://vpn_portal.example.com/login")
+
+    assert analysis.scheme == "https"
+    assert analysis.netloc == "vpn_portal.example.com"
+    fqdn = [o for o in analysis.observables if o.type == F_FQDN]
+    assert [o.value for o in fqdn] == ["vpn_portal.example.com"]
+    assert fqdn[0].has_tag("domain_in_url")
+
+
+@pytest.mark.unit
 def test_domain_only():
     analysis = analyze("yahoo.com")
 
