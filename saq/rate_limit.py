@@ -1,20 +1,10 @@
-"""Rate limits on calls to an outside service that hold across every ACE process and node.
-
-A vendor's limit is per customer, and ACE calls it from many engine workers, services and nodes,
-so the count lives in Redis (REDIS_DB_RATE_LIMIT), under keys namespaced by the limit's name:
-
-* take_slot() -- one of ``budget`` calls in a sliding window of ``window_seconds``;
-* pause() -- hold every caller back for a while, after the vendor refused a call (a 429's
-  Retry-After). take_slot() waits out a running pause before it gives out a slot.
-
-Neither waits: take_slot() returns how long to wait, and the caller decides how (delay the
-analysis, pause a probe). Each caller states with ``fail_open`` what happens while Redis is down.
+"""Rate limits on calls to an outside service, shared by every ACE process and node through Redis
+(REDIS_DB_RATE_LIMIT). How to use them: "Keeping under a vendor's rate limit" in docs/INTEGRATIONS.md.
 """
 
 import logging
 import math
 import threading
-import time
 import uuid
 
 import redis
@@ -24,18 +14,20 @@ from saq.error.reporting import log_peer_unavailable
 from saq.redis_client import get_redis_connection
 
 # PTTL of a running pause, else trim the window and take a slot if one is free. Returns the
-# milliseconds to wait, 0 when a slot was taken. KEYS: slots, paused. ARGV: now, window, budget, token
+# milliseconds to wait, 0 when a slot was taken. The window runs on Redis's clock, not the caller's,
+# so nodes whose clocks differ still share it. KEYS: slots, paused. ARGV: window, budget, token
 _TAKE_SLOT_SCRIPT = """
 local paused = redis.call('PTTL', KEYS[2])
 if paused > 0 then return paused end
-local now = tonumber(ARGV[1])
-local window = tonumber(ARGV[2])
+local t = redis.call('TIME')
+local now = tonumber(t[1]) + tonumber(t[2]) / 1000000
+local window = tonumber(ARGV[1])
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now - window)
-if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[2]) then
     local oldest = redis.call('ZRANGE', KEYS[1], 0, 0, 'WITHSCORES')
     return math.max(1, math.ceil((tonumber(oldest[2]) + window - now) * 1000))
 end
-redis.call('ZADD', KEYS[1], now, ARGV[4])
+redis.call('ZADD', KEYS[1], now, ARGV[3])
 redis.call('EXPIRE', KEYS[1], math.ceil(window * 2))
 return 0
 """
@@ -84,7 +76,7 @@ def take_slot(name: str, budget: int, window_seconds: float, *, fail_open: bool)
         raise ValueError(f"rate limit {name}: budget {budget} in {window_seconds}s allows no call")
     try:
         _, script = _redis()
-        wait_ms = script(keys=_keys(name), args=[time.time(), window_seconds, budget, str(uuid.uuid4())])
+        wait_ms = script(keys=_keys(name), args=[window_seconds, budget, str(uuid.uuid4())])
     except Exception as e:
         _log_failure(e, name, "slot")
         return 0.0 if fail_open else float(window_seconds)
@@ -102,3 +94,5 @@ def pause(name: str, seconds: float) -> None:
         connection.set(_keys(name)[1], "1", px=max(1, math.ceil(seconds * 1000)))
     except Exception as e:
         _log_failure(e, name, "pause")
+        return
+    logging.info(f"rate limit {name} paused for {seconds}s", extra={"rate_limit": name, "pause_seconds": seconds})

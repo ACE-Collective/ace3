@@ -1,6 +1,9 @@
 import logging
+import time
 
 import fakeredis
+import fakeredis._socket._base
+import fakeredis.commands_mixins.server_mixin
 import pytest
 import redis
 
@@ -35,8 +38,10 @@ def server(monkeypatch):
 
 @pytest.fixture
 def clock(monkeypatch):
+    """The fake server's own clock (TIME and key expiry), which the window runs on."""
     clock = _Clock()
-    monkeypatch.setattr(saq.rate_limit, "time", clock)
+    monkeypatch.setattr(fakeredis._socket._base, "time", clock)
+    monkeypatch.setattr(fakeredis.commands_mixins.server_mixin, "time", clock)
     return clock
 
 
@@ -76,6 +81,20 @@ def test_every_process_shares_one_window(server, clock):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("skew", [90, -90])
+def test_a_node_whose_clock_is_off_still_shares_the_window(server, clock, monkeypatch, skew):
+    node_skew = 0
+    monkeypatch.setattr(time, "time", lambda: clock.t + node_skew)
+    assert take_slot("vendor", 1, 60, fail_open=True) == 0
+    clock.t += 10
+
+    # another node, whose own clock is 90 seconds off
+    reset_connection()
+    node_skew = skew
+    assert take_slot("vendor", 1, 60, fail_open=True) == pytest.approx(50)
+
+
+@pytest.mark.unit
 def test_limits_are_kept_apart_by_name(server, clock):
     assert take_slot("vendor-a", 1, 60, fail_open=True) == 0
     assert take_slot("vendor-b", 1, 60, fail_open=True) == 0
@@ -94,6 +113,24 @@ def test_a_pause_holds_every_slot_back_until_it_ends(server, clock):
     # the pause took no slot: once it is gone, the whole budget is there
     fakeredis.FakeStrictRedis(server=server, db=REDIS_DB_RATE_LIMIT).delete("rate_limit:vendor:paused")
     assert [take_slot("vendor", 5, 60, fail_open=True) for _ in range(5)] == [0] * 5
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("first, second", [(30, 90), (90, 30)])
+def test_the_latest_pause_is_the_one_that_holds(server, clock, first, second):
+    pause("vendor", first)
+    pause("vendor", second)
+
+    assert take_slot("vendor", 5, 60, fail_open=True) == second
+
+
+@pytest.mark.unit
+def test_a_pause_is_logged_with_its_limit_and_length(server, clock, caplog):
+    with caplog.at_level(logging.INFO):
+        pause("vendor", 30)
+
+    records = [r for r in caplog.records if getattr(r, "rate_limit", None) == "vendor"]
+    assert [(r.levelno, r.pause_seconds) for r in records] == [(logging.INFO, 30)]
 
 
 @pytest.mark.unit

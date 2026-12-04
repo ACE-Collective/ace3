@@ -601,20 +601,25 @@ and node, so a limiter in one process cannot keep it. `saq/rate_limit.py` keeps 
 Redis, under a name of your choosing (`"<vendor>:<endpoint>"`):
 
 ```python
+import math
+
 from saq.rate_limit import pause, take_slot
 
 wait = take_slot("acme:search", budget=5, window_seconds=60, fail_open=True)
 if wait:
-    ...  # nothing was sent: retry after `wait` seconds (delay the analysis, pause the probe)
+    # nothing was sent: ask again after `wait` seconds (here an analysis module delays itself)
+    return self.delay_analysis(observable, analysis, seconds=math.ceil(wait), timeout_hours=1)
 resp = session.post(...)
 if resp.status_code == 429:
-    pause("acme:search", retry_after_seconds)  # every process waits it out, not only this one
+    # every process waits it out, not only this one
+    pause("acme:search", min(max(retry_after_seconds, 1), 300))
 ```
 
 Neither call waits. `fail_open` says what happens while Redis is down: `True` lets the call go
 ahead, for a vendor whose own limit still holds and answers with a 429; `False` holds it back for
-a window. Cap a vendor's `Retry-After` before passing it to `pause()`, which refuses a pause that
-never ends.
+a window. `pause()` raises `ValueError` unless it gets a finite number of seconds above zero, so
+clamp a vendor's `Retry-After` first, as above: a `Retry-After: 0`, or a date already past, would
+otherwise raise, and a huge one would hold every process back for as long as it says.
 
 ## Notes
 
