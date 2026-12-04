@@ -8,6 +8,7 @@ The checkout still has the link to alpha's tests that ``ace integration install`
 It is a separate pytest process, not this checkout's: the session lock refuses a second run of it.
 """
 
+import inspect
 import os
 import subprocess
 import sys
@@ -107,6 +108,62 @@ def test_integration_tests_run_in_place_with_the_suites_fixtures(tmp_path, args,
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert f" {passed} passed" in result.stdout, result.stdout
+
+
+FILTERS_HARNESS = '''\
+import os
+import sys
+from pathlib import Path
+
+INTEGRATION_WARNING_FILTERS = os.path.join("tests", "filterwarnings.txt")
+
+
+def pytest_sessionstart(session):
+    alpha = Path(str(session.config.rootpath)) / "integrations" / "alpha"
+    sys.path.insert(0, str(alpha / "src"))
+    add_integration_warning_filters(session.config, [alpha])
+
+
+'''
+
+WARNING_CORE_TEST = '''\
+import pytest
+{collect_import}
+
+@pytest.mark.unit
+def test_core():
+    {run_import}
+'''
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("when", ["collect", "run"])
+@pytest.mark.parametrize("filtered", [True, False])
+def test_an_integrations_warning_filters_cover_core_tests(tmp_path, when, filtered):
+    # a core test imports integration code that warns on import, as tests/aceapi_v2 does through the hunt
+    # types an integration registers, in a run that never collects the integration's tests
+    _write(tmp_path, {
+        "pytest.ini": (REPO / "pytest.ini").read_text(),
+        "conftest.py": (REPO / "conftest.py").read_text(),
+        "tests/__init__.py": "",
+        "tests/harness.py": FILTERS_HARNESS + inspect.getsource(harness.add_integration_warning_filters),
+        "tests/test_core.py": WARNING_CORE_TEST.format(
+            collect_import="import alpha_pkg" if when == "collect" else "",
+            run_import="import alpha_pkg" if when == "run" else "pass"),
+        "integrations/alpha/integration.md": "# alpha\n",
+        "integrations/alpha/src/alpha_pkg/__init__.py":
+            "import warnings\nwarnings.warn('alpha_pkg is deprecated', DeprecationWarning)\n",
+    })
+    if filtered:
+        _write(tmp_path, {"integrations/alpha/tests/filterwarnings.txt":
+                          "# alpha_pkg warns on import\n\nignore:alpha_pkg is deprecated:DeprecationWarning\n"})
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH" and not k.startswith("PYTEST_")}
+
+    result = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:randomly", "tests"], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=120)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("alpha_pkg is deprecated" in result.stdout) is not filtered, result.stdout
 
 
 @pytest.mark.unit
