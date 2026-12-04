@@ -446,6 +446,70 @@ def test_worker_waits_out_rate_limit_pause_before_calling_the_vendor_again(make_
     assert second.retry_count == 1
 
 
+class _Clock:
+    """Stands in for the worker module's ``datetime``: ``now()`` answers a time the test moves."""
+
+    def __init__(self, t: datetime):
+        self.t = t
+
+    def now(self, tz=None):
+        return self.t
+
+
+class _ClockEvent(_RecordingEvent):
+    """A shutdown event whose wait moves the clock on by the time waited, as a real wait would."""
+
+    def __init__(self, clock: _Clock):
+        super().__init__()
+        self.clock = clock
+
+    def wait(self, timeout=None):
+        self.clock.t += timedelta(seconds=timeout)
+        return super().wait(timeout)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = _Clock(datetime.now(timezone.utc).replace(microsecond=0))
+    monkeypatch.setattr("saq.remediation.external.worker.datetime", clock)
+    return clock
+
+
+@pytest.mark.integration
+def test_worker_records_an_attempt_after_a_pause_at_the_time_it_was_made(make_check, clock):
+    # recorded at the time before the wait, the attempt looks as old as the pause, and the
+    # collector hands the row out again at once while the vendor is still limiting
+    outcomes = iter([ProbeOutcome(rate_limited_seconds=200), ProbeOutcome(pending=True, message="not yet")])
+    probe = FakeProbe(outcome_factory=lambda t: next(outcomes))
+    worker = ExternalRemediationCheckWorker(probe)
+    worker.shutdown_event = _ClockEvent(clock)
+    worker.process(_work_item_from(make_check()))
+
+    second = make_check()
+    worker.process(_work_item_from(second))
+
+    get_db().refresh(second)
+    assert len(probe.calls) == 2
+    # the column keeps whole seconds, rounded
+    assert abs(second.update_time.replace(tzinfo=timezone.utc) - clock.t) <= timedelta(seconds=1)
+
+
+@pytest.mark.integration
+def test_worker_expires_a_row_whose_deadline_passed_during_a_pause(make_check, clock):
+    probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(rate_limited_seconds=200))
+    worker = ExternalRemediationCheckWorker(probe)
+    worker.shutdown_event = _ClockEvent(clock)
+    worker.process(_work_item_from(make_check()))
+
+    check = make_check(deadline=clock.t + timedelta(seconds=60))
+    worker.process(_work_item_from(check))
+
+    get_db().refresh(check)
+    assert len(probe.calls) == 1
+    assert check.status == CheckStatus.COMPLETED.value
+    assert check.result == CheckResult.EXPIRED.value
+
+
 @pytest.mark.integration
 def test_worker_releases_row_unattempted_when_stopping_during_pause(make_check):
     probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(rate_limited_seconds=30))

@@ -96,6 +96,12 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
 
         if not self._wait_out_rate_limit_pause(work):
             return
+        # the pause may have lasted minutes: the attempt is made, and recorded, now, and only before
+        # the deadline (recorded at the time before the wait, the row would be due again at once)
+        now = datetime.now(UTC)
+        if deadline <= now:
+            finalize_expired(work.id, now=now)
+            return
 
         target = ProbeTarget(
             observable_type=work.observable_type,
