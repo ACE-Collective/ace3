@@ -37,10 +37,11 @@ def _item(**changes) -> dict:
     return item
 
 
-def _request(request_id: int, alert_uuid: str, **changes) -> dict:
+def _request(request_id: int, alert_uuid: str | None, **changes) -> dict:
     request = {
         "id": request_id, "alert_uuid": alert_uuid, "signature_version": "v1", "requested_by": "analyst",
-        "requested_at": "2026-11-02T10:00:00", "comment": "noise", "live": True, "can_withdraw": False,
+        "requested_at": "2026-11-02T10:00:00", "comment": "noise", "monitor": None, "monitor_reference": None,
+        "live": True, "can_withdraw": False,
     }
     request.update(changes)
     return request
@@ -124,6 +125,29 @@ class TestRequests:
 
         assert (summary["State"], summary["Closed"], summary["Tuned at version"], summary["Comment"]) == (
             "tuned", "2026-11-05 12:00:00 UTC by tuner", "4f2a9c1", "narrowed the string")
+
+    def test_a_monitors_request_names_its_monitor_and_reference_instead_of_an_alert(self):
+        evidence = "row count fell 90%\nexpected 1200, saw 118"
+        shown = _run("open", responses=[_requests_page(
+            _request(11, ALERT_ONE),
+            _request(12, None, monitor="data_health", monitor_reference="splunk:proxy:2026-11-02", comment=evidence,
+                     requested_by=None, live=False))])
+
+        mine, monitors = shown["requests"]
+        assert (mine["source"], mine["alert_href"]) == ([ALERT_ONE], f"/analysis?direct={ALERT_ONE}")
+        assert (monitors["source"], monitors["alert_href"]) == (["data_health", "splunk:proxy:2026-11-02"], None)
+        # the evidence keeps its lines: placed as text, in a cell that shows line breaks
+        assert monitors["cells"][4] == evidence
+        assert "comment-text" in monitors["comment_class"].split()
+        assert monitors["cells"][5] == "not live"
+
+    def test_a_monitors_markup_is_placed_as_text(self):
+        shown = _run("open", responses=[_requests_page(
+            _request(12, None, monitor=MARKUP, monitor_reference=MARKUP, comment=f"line one\n{MARKUP}"))])
+
+        assert shown["requests"][0]["source"] == [MARKUP, MARKUP]
+        assert shown["requests"][0]["cells"][4] == f"line one\n{MARKUP}"
+        assert "IMG" not in shown["tags"]
 
     def test_withdraw_is_offered_only_on_the_requests_the_api_says_may_be_withdrawn(self):
         shown = _run("open", responses=[_requests_page(

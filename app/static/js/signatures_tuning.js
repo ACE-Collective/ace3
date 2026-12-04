@@ -5,8 +5,9 @@
 // screen. Opening a signature shows its requests from GET /items/{id}/requests, with a Withdraw
 // button on each one the API says this reader may withdraw (can_withdraw). Withdrawing calls
 // DELETE /requests/{id} and is the page's only write. Requests name alerts, so a reader without
-// alert:read gets the item's counts and a note in place of the list. Comments are analysts' text
-// and versions come from rule repositories, so every value is placed as text, never markup.
+// alert:read gets the item's counts and a note in place of the list; a monitor's request has no
+// alert and names its monitor and what it saw instead. Comments are analysts' and monitors' text and
+// versions come from rule repositories, so every value is placed as text, never markup.
 
 (function() {
     "use strict";
@@ -87,16 +88,26 @@
         function request_row(request, error) {
             const row = el("tr");
 
-            const alert_link = el("a", null, request.alert_uuid);
-            alert_link.href = settings.alert_url + "?direct=" + encodeURIComponent(request.alert_uuid);
-            row.appendChild(el("td", "text-break-all")).appendChild(alert_link);
+            const source = row.appendChild(el("td", "text-break-all"));
+            if (request.alert_uuid) {
+                const alert_link = el("a", null, request.alert_uuid);
+                alert_link.href = settings.alert_url + "?direct=" + encodeURIComponent(request.alert_uuid);
+                source.appendChild(alert_link);
+            } else {
+                // a monitor's request: no alert, so the monitor and what it saw
+                const monitor = source.appendChild(el("span", "fw-semibold", request.monitor));
+                monitor.title = "the monitor that asked";
+                source.appendChild(el("div", "small text-muted", request.monitor_reference));
+            }
             row.appendChild(el("td", "text-break-all", request.signature_version));
             row.appendChild(el("td", "text-nowrap", request.requested_by || "a deleted user"));
             row.appendChild(el("td", "text-nowrap", date(request.requested_at)));
-            row.appendChild(el("td", "text-break", request.comment || ""));
+            // a monitor's evidence runs over several lines, which comment-text keeps
+            row.appendChild(el("td", "text-break comment-text", request.comment || ""));
             const live = row.appendChild(el("td", "text-nowrap", request.live ? "live" : "not live"));
             if (!request.live) {
-                live.title = "the alert is no longer dispositioned as a false positive";
+                live.title = request.alert_uuid ? "the alert is no longer dispositioned as a false positive"
+                                                : "the signature's item is closed";
             }
 
             const action = row.appendChild(el("td", "text-nowrap"));
@@ -131,7 +142,7 @@
         function requests_table() {
             const table = el("table", "table table-sm table-striped");
             const head = table.appendChild(el("thead")).appendChild(el("tr"));
-            ["Alert", "Version", "Requested by", "Requested (UTC)", "Comment", "", ""].forEach(function(label) {
+            ["Alert or monitor", "Version", "Requested by", "Requested (UTC)", "Comment", "", ""].forEach(function(label) {
                 head.appendChild(el("th", null, label));
             });
             return table;

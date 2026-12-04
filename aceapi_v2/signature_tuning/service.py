@@ -44,6 +44,7 @@ from saq.signature_tuning import (
     item_filter_conditions,
     live_condition,
     may_withdraw,
+    scoped_to_locations,
     withdraw_request,
 )
 from saq.svs.samples import to_utc_naive
@@ -143,7 +144,7 @@ def get_item(item_id: int) -> TuningItem:
 
 def list_requests(item_id: int, cursor: Optional[str], limit: int, *, caller_user_id: Optional[int],
                   may_write: bool, may_withdraw_any: bool) -> TuningRequestPage:
-    """The item's requests on the alerts this node shows, after `cursor`. may_write is whether the
+    """The item's requests on the alerts this node shows, and its monitors' requests, after `cursor`. may_write is whether the
     caller holds alert:write and may_withdraw_any signature:tune, which decide can_withdraw. 404 for
     an unknown item; InvalidCursor for a cursor this listing did not write."""
     db = get_db()
@@ -152,16 +153,15 @@ def list_requests(item_id: int, cursor: Optional[str], limit: int, *, caller_use
         raise HTTPException(status_code=404, detail=f"signature tuning item {item_id} does not exist")
     open_item = bool(active[0])
 
-    statement = (
+    statement = scoped_to_locations(
         select(SignatureTuningRequest.id, Alert.uuid.label("alert_uuid"), SignatureTuningRequest.signature_version,
                SignatureTuningRequest.user_id, User.username, SignatureTuningRequest.requested_at,
-               SignatureTuningRequest.comment, live_condition(Alert).label("live"))
-        .join(Alert, Alert.id == SignatureTuningRequest.alert_id)
+               SignatureTuningRequest.comment, SignatureTuningRequest.monitor,
+               SignatureTuningRequest.monitor_reference, live_condition().label("live"))
+        .join(SignatureTuningItem, SignatureTuningItem.id == SignatureTuningRequest.item_id)
+        .outerjoin(Alert, Alert.id == SignatureTuningRequest.alert_id)
         .outerjoin(User, User.id == SignatureTuningRequest.user_id)
-        .where(SignatureTuningRequest.item_id == item_id))
-    locations = node_scope_locations()
-    if locations is not None:
-        statement = statement.where(Alert.location.in_(locations))
+        .where(SignatureTuningRequest.item_id == item_id), node_scope_locations())
     if cursor is not None:
         statement = statement.where(SignatureTuningRequest.id > decode_cursor(cursor, lambda payload: int(payload["k"])))
 
@@ -173,7 +173,8 @@ def list_requests(item_id: int, cursor: Optional[str], limit: int, *, caller_use
 
     return TuningRequestPage(data=[TuningRequestRow(
         id=row.id, alert_uuid=row.alert_uuid, signature_version=row.signature_version, requested_by=row.username,
-        requested_at=row.requested_at, comment=row.comment, live=bool(row.live),
+        requested_at=row.requested_at, comment=row.comment, monitor=row.monitor,
+        monitor_reference=row.monitor_reference, live=bool(row.live),
         can_withdraw=may_write and open_item and may_withdraw(row.user_id, caller_user_id, may_withdraw_any))
         for row in rows], next_cursor=next_cursor)
 

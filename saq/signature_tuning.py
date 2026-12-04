@@ -7,7 +7,8 @@ withdrawal through SELECT ... FOR UPDATE. Request writing locks its items in sig
 so two bulk dispositions over the same signatures lock them in the same order.
 
 Whether a request is live is never stored: it is derived from its alert's disposition class when
-the queue is read, so no disposition writer needs a hook.
+the queue is read, so no disposition writer needs a hook. A monitor's request has no alert, so it is
+live while its item is open, and every read outer-joins the alert.
 """
 
 import logging
@@ -17,7 +18,7 @@ from datetime import datetime, tzinfo
 from typing import Optional
 
 import pytz
-from sqlalchemy import case, delete, exists, func, literal, select, true
+from sqlalchemy import and_, case, delete, exists, func, literal, or_, select, true
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
@@ -69,10 +70,13 @@ class InvalidTuningChange(ValueError):
 # liveness
 #
 
-def live_condition(alert=Alert) -> ColumnElement[bool]:
-    """True when a request on `alert` is live: the alert's disposition is in the FP class."""
+def live_condition(alert=Alert, item=SignatureTuningItem) -> ColumnElement[bool]:
+    """True when a request is live: its alert's disposition is in the FP class, or it is a
+    monitor's, which has no alert, and its item is open. The statement outer-joins `alert` to the
+    request and has the request's `item` in it."""
     _, fp = disposition_class_lists()
-    return alert.disposition.in_(fp)
+    return or_(alert.disposition.in_(fp),
+               and_(SignatureTuningRequest.alert_id.is_(None), item.active.is_(True)))
 
 
 def has_live_requests(item=SignatureTuningItem) -> ColumnElement[bool]:
@@ -80,9 +84,9 @@ def has_live_requests(item=SignatureTuningItem) -> ColumnElement[bool]:
     return exists(
         select(literal(1))
         .select_from(SignatureTuningRequest)
-        .join(Alert, Alert.id == SignatureTuningRequest.alert_id)
+        .outerjoin(Alert, Alert.id == SignatureTuningRequest.alert_id)
         .where(SignatureTuningRequest.item_id == item.id)
-        .where(live_condition(Alert)))
+        .where(live_condition(Alert, item)))
 
 
 @dataclass(frozen=True)
@@ -105,8 +109,9 @@ def item_counts(session: Session, item_ids: list[int]) -> dict[int, ItemCounts]:
         for item_id, total, live in session.execute(
             select(SignatureTuningRequest.item_id,
                    func.count(SignatureTuningRequest.id),
-                   func.sum(case((live_condition(Alert), 1), else_=0)))
-            .join(Alert, Alert.id == SignatureTuningRequest.alert_id)
+                   func.sum(case((live_condition(), 1), else_=0)))
+            .join(SignatureTuningItem, SignatureTuningItem.id == SignatureTuningRequest.item_id)
+            .outerjoin(Alert, Alert.id == SignatureTuningRequest.alert_id)
             .where(SignatureTuningRequest.item_id.in_(item_ids))
             .group_by(SignatureTuningRequest.item_id))}
 
@@ -177,10 +182,11 @@ def alert_tuning_status(session: Session, alert_id: int, signature_uuids: Collec
         own = SignatureTuningRequest.alert_id == alert_id
         by_item = {row.item_id: row for row in session.execute(
             select(SignatureTuningRequest.item_id,
-                   func.sum(case((live_condition(Alert), 1), else_=0)).label("live"),
+                   func.sum(case((live_condition(), 1), else_=0)).label("live"),
                    func.max(case((own, SignatureTuningRequest.id))).label("request_id"),
                    func.max(case((own, SignatureTuningRequest.user_id))).label("user_id"))
-            .join(Alert, Alert.id == SignatureTuningRequest.alert_id)
+            .join(SignatureTuningItem, SignatureTuningItem.id == SignatureTuningRequest.item_id)
+            .outerjoin(Alert, Alert.id == SignatureTuningRequest.alert_id)
             .where(SignatureTuningRequest.item_id.in_(open_ids))
             .group_by(SignatureTuningRequest.item_id))}
 
@@ -359,6 +365,72 @@ def request_tuning(alert_uuids: list[str], auth: ApiAuthResult, comment: Optiona
 
 
 #
+# requests from monitors
+#
+
+@dataclass(frozen=True)
+class MonitorRequestResult:
+    item_id: int
+    request_id: int
+    # False when this monitor already asked for this signature with this reference on the open item
+    created: bool
+
+
+def _write_monitor_request(session: Session, signature_uuid: str, signature_family: Optional[str],
+                           signature_version: str, monitor: str, reference: str, user_id: Optional[int],
+                           comment: Optional[str]) -> MonitorRequestResult:
+    item_id = _find_or_open_item(session, signature_uuid, signature_family)
+
+    # a locking read under the item's row lock, as _write_requests does
+    existing = session.execute(
+        select(SignatureTuningRequest.id)
+        .where(SignatureTuningRequest.item_id == item_id)
+        .where(SignatureTuningRequest.monitor == monitor)
+        .where(SignatureTuningRequest.monitor_reference == reference)
+        .with_for_update()).scalar_one_or_none()
+    if existing is not None:
+        return MonitorRequestResult(item_id=item_id, request_id=existing, created=False)
+
+    request_id = session.execute(mysql_insert(SignatureTuningRequest).values(
+        item_id=item_id, alert_id=None, signature_uuid=signature_uuid, signature_version=signature_version,
+        user_id=user_id, comment=comment, monitor=monitor, monitor_reference=reference)).lastrowid
+    session.execute(SignatureTuningItem.__table__.update()
+                    .where(SignatureTuningItem.id == item_id)
+                    .values(last_requested_at=func.now(6)))
+    return MonitorRequestResult(item_id=item_id, request_id=request_id, created=True)
+
+
+def request_monitor_tuning(signature_uuid: str, signature_family: Optional[str], signature_version: str,
+                           monitor: str, reference: str, comment: Optional[str],
+                           auth: ApiAuthResult) -> MonitorRequestResult:
+    """Requests tuning of one signature for a monitor, with no alert (docs/SIGNATURE_TUNING.md,
+    *Requests from monitors*): the request joins the signature's open item, or opens one, and
+    comment carries the monitor's evidence. reference names what the monitor saw; a second call
+    with the same monitor and reference while the item is open writes nothing and returns the
+    first request. Raises ValueError for an empty or overlong monitor or reference."""
+    for name, value, column in (("monitor", monitor, SignatureTuningRequest.monitor),
+                                ("reference", reference, SignatureTuningRequest.monitor_reference)):
+        if not value or len(value) > column.type.length:
+            raise ValueError(f"a monitor's tuning request needs a {name} of 1 to {column.type.length} "
+                             f"characters, not {value!r}")
+
+    if comment is not None:
+        comment = normalize_comment(comment) or None
+
+    result = run_private_transaction(
+        _write_monitor_request, signature_uuid, signature_family, signature_version, monitor, reference,
+        auth.auth_user_id, comment, description="signature tuning monitor request",
+        extra={"signature_uuid": signature_uuid, "monitor": monitor, "monitor_reference": reference})
+
+    if result.created:
+        log_audit("monitor %s requested tuning of signature %s (reference %s, request %d on item %d)", monitor,
+                  signature_uuid, reference, result.request_id, result.item_id, auth=auth,
+                  signature_uuid=signature_uuid, signature_version=signature_version, monitor=monitor,
+                  monitor_reference=reference, tuning_item_id=result.item_id, tuning_request_id=result.request_id)
+    return result
+
+
+#
 # state changes (the consumer)
 #
 
@@ -414,12 +486,15 @@ def change_state(item_id: int, state: str, auth: ApiAuthResult, comment: Optiona
 @dataclass(frozen=True)
 class Withdrawal:
     item_id: int
-    alert_uuid: str
+    # None for a monitor's request, which names its monitor instead
+    alert_uuid: Optional[str]
     signature_uuid: str
     # the requester, None once that user is deleted
     requester_user_id: Optional[int]
     # the item had no requests left, so ACE declined it
     closed: bool
+    monitor: Optional[str] = None
+    monitor_reference: Optional[str] = None
 
 
 def may_withdraw(requester_user_id: Optional[int], caller_user_id: Optional[int], may_withdraw_any: bool) -> bool:
@@ -430,17 +505,19 @@ def may_withdraw(requester_user_id: Optional[int], caller_user_id: Optional[int]
     return requester_user_id is not None and requester_user_id == caller_user_id
 
 
-def _scoped(statement, locations: Optional[list[str]]):
+def scoped_to_locations(statement, locations: Optional[list[str]]):
+    """The statement, which outer-joins Alert to the requests, limited to the requests on alerts at
+    locations (None for all). A monitor's request has no alert to scope it, so it is always kept."""
     if locations is None:
         return statement
-    return statement.where(Alert.location.in_(locations))
+    return statement.where(or_(Alert.location.in_(locations), SignatureTuningRequest.alert_id.is_(None)))
 
 
 def _withdraw(session: Session, request_id: int, user_id: Optional[int], may_withdraw_any: bool,
               locations: Optional[list[str]]) -> Withdrawal:
-    item_id = session.execute(_scoped(
+    item_id = session.execute(scoped_to_locations(
         select(SignatureTuningRequest.item_id)
-        .join(Alert, Alert.id == SignatureTuningRequest.alert_id)
+        .outerjoin(Alert, Alert.id == SignatureTuningRequest.alert_id)
         .where(SignatureTuningRequest.id == request_id), locations)).scalar_one_or_none()
     if item_id is None:
         raise TuningNotFound(f"signature tuning request {request_id} does not exist")
@@ -451,8 +528,9 @@ def _withdraw(session: Session, request_id: int, user_id: Optional[int], may_wit
 
     # locking reads from here on, so they see what another writer committed before the lock
     row = session.execute(
-        select(SignatureTuningRequest.user_id, SignatureTuningRequest.signature_uuid, Alert.uuid)
-        .join(Alert, Alert.id == SignatureTuningRequest.alert_id)
+        select(SignatureTuningRequest.user_id, SignatureTuningRequest.signature_uuid, Alert.uuid,
+               SignatureTuningRequest.monitor, SignatureTuningRequest.monitor_reference)
+        .outerjoin(Alert, Alert.id == SignatureTuningRequest.alert_id)
         .where(SignatureTuningRequest.id == request_id)
         .with_for_update(of=SignatureTuningRequest)).one_or_none()
     if row is None:
@@ -481,7 +559,8 @@ def _withdraw(session: Session, request_id: int, user_id: Optional[int], may_wit
         item.updated_at = func.now(6)
 
     return Withdrawal(item_id=item_id, alert_uuid=row.uuid, signature_uuid=row.signature_uuid,
-                      requester_user_id=row.user_id, closed=remaining == 0)
+                      requester_user_id=row.user_id, closed=remaining == 0, monitor=row.monitor,
+                      monitor_reference=row.monitor_reference)
 
 
 def withdraw_request(request_id: int, auth: ApiAuthResult, *, may_withdraw_any: bool,
@@ -494,10 +573,15 @@ def withdraw_request(request_id: int, auth: ApiAuthResult, *, may_withdraw_any: 
         _withdraw, request_id, auth.auth_user_id, may_withdraw_any, locations,
         description="signature tuning withdrawal", extra={"tuning_request_id": request_id})
 
-    log_audit("withdrew signature tuning request %d of user %s on alert %s for signature %s%s", request_id,
-              withdrawal.requester_user_id, withdrawal.alert_uuid, withdrawal.signature_uuid,
+    if withdrawal.alert_uuid is not None:
+        source = f"on alert {withdrawal.alert_uuid}"
+    else:
+        source = f"from monitor {withdrawal.monitor} (reference {withdrawal.monitor_reference})"
+    log_audit("withdrew signature tuning request %d of user %s %s for signature %s%s", request_id,
+              withdrawal.requester_user_id, source, withdrawal.signature_uuid,
               "; its item had no requests left and was declined" if withdrawal.closed else "",
               auth=auth, tuning_request_id=request_id, tuning_item_id=withdrawal.item_id,
               alert_uuid=withdrawal.alert_uuid, signature_uuid=withdrawal.signature_uuid,
-              requester_user_id=withdrawal.requester_user_id, item_closed=withdrawal.closed)
+              requester_user_id=withdrawal.requester_user_id, item_closed=withdrawal.closed,
+              monitor=withdrawal.monitor, monitor_reference=withdrawal.monitor_reference)
     return withdrawal

@@ -1389,13 +1389,16 @@ class SignatureTuningItem(Base):
 
 
 class SignatureTuningRequest(Base):
-    """One analyst asking for one signature to be tuned because of one alert
-    (docs/SIGNATURE_TUNING.md). Only saq/signature_tuning.py writes this table."""
+    """One analyst asking for one signature to be tuned because of one alert, or one monitor asking
+    without an alert (docs/SIGNATURE_TUNING.md). Only saq/signature_tuning.py writes this table."""
 
     __tablename__ = 'signature_tuning_requests'
     __table_args__ = (
         # the same alert never counts twice toward an item
         UniqueConstraint('item_id', 'alert_id', 'signature_uuid', name='uq_signature_tuning_requests_item_alert'),
+        # nor does a monitor asking again about the same problem; an analyst's request has NULLs here,
+        # which repeat in a unique index
+        UniqueConstraint('item_id', 'monitor', 'monitor_reference', name='uq_signature_tuning_requests_item_monitor'),
         Index('ix_signature_tuning_requests_alert_id', 'alert_id'),
     )
 
@@ -1404,10 +1407,11 @@ class SignatureTuningRequest(Base):
         Integer,
         ForeignKey('signature_tuning_items.id', ondelete='CASCADE', onupdate='CASCADE'),
         nullable=False)
-    alert_id: Mapped[int] = mapped_column(
+    # NULL for a monitor's request
+    alert_id: Mapped[Optional[int]] = mapped_column(
         Integer,
         ForeignKey('alerts.id', ondelete='CASCADE', onupdate='CASCADE'),
-        nullable=False)
+        nullable=True)
     # copied, so a request reads without its item
     signature_uuid: Mapped[str] = mapped_column(String(36), nullable=False)
     # the version that fired on this alert
@@ -1419,8 +1423,12 @@ class SignatureTuningRequest(Base):
         nullable=True)
     requested_at: Mapped[datetime] = mapped_column(
         TIMESTAMP, nullable=False, server_default=text('CURRENT_TIMESTAMP'))
-    # the disposition comment, normalized (normalize_comment)
+    # the disposition comment, or a monitor's evidence, normalized (normalize_comment)
     comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # the monitor that asked; NULL for an analyst's request
+    monitor: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    # what the monitor saw, so asking again about the same problem adds nothing
+    monitor_reference: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
 
 
 class CompanyMapping(Base):

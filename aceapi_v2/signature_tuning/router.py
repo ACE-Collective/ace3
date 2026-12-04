@@ -95,9 +95,10 @@ async def get_item(item_id: int, auth: ReadAuth) -> TuningItem:
 @router.get("/items/{item_id}/requests", response_model=TuningRequestPage)
 async def list_requests(item_id: int, auth: ReadAuth, _alert_read: AlertReadAuth, session: SessionParam,
                         cursor: CursorParam = None, limit: LimitParam = 100) -> TuningRequestPage:
-    """The item's requests on the alerts this node shows, oldest first, each with whether its alert
-    is still FP (live) and whether the caller may withdraw it now (can_withdraw). 404 for an
-    unknown item."""
+    """The item's requests on the alerts this node shows and its monitors' requests (alert_uuid
+    null), oldest first, each with whether it is live (its alert is still FP, or for a monitor's,
+    the item is open) and whether the caller may withdraw it now (can_withdraw). 404 for an unknown
+    item."""
     may_write = await holds_permission(session, auth, "alert", "write")
     may_withdraw_any = await holds_permission(session, auth, "signature", "tune")
     return await run_listing(service.list_requests, item_id, cursor, limit, caller_user_id=auth.auth_user_id,

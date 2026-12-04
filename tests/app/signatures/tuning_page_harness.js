@@ -233,6 +233,9 @@ function report() {
             const withdraw = tr.find(button_named("Withdraw"));
             return {
                 cells: tr.children.map(function(cell) { return cell.textContent; }),
+                // the first cell's parts: the alert link, or a monitor's name and reference
+                source: tr.children[0].children.map(function(part) { return part.textContent; }),
+                comment_class: tr.children[4].className,
                 alert_href: links.length ? links[0].href : null,
                 withdraw: withdraw.length > 0,
                 withdraw_disabled: withdraw.length > 0 && !!withdraw[0].disabled,

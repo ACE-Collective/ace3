@@ -23,7 +23,8 @@ class TuningItem(BaseModel):
                                              "dead because its alert was re-dispositioned does not move it")
     closed_at: Optional[datetime] = None
     closed_by: Optional[str] = Field(default=None, description="the username of whoever closed it")
-    live_requests: int = Field(description="its requests whose alert's disposition is still in the FP class")
+    live_requests: int = Field(description="its requests whose alert's disposition is still in the FP class, and "
+                                           "its monitors' requests while it is open")
     total_requests: int
     versions: list[str] = Field(description="the distinct signature versions requested")
     resolution_version: Optional[str] = Field(default=None, description="the version it was tuned at")
@@ -42,15 +43,21 @@ TUNING_ITEM_CSV_FIELDS = tuple(TuningItem.model_fields)
 
 
 class TuningRequestRow(BaseModel):
-    """One analyst's request that the item's signature be tuned because of one alert."""
+    """One analyst's request that the item's signature be tuned because of one alert, or one
+    monitor's request with no alert."""
 
     id: int
-    alert_uuid: str
-    signature_version: str = Field(description="the version that fired on the alert")
+    alert_uuid: Optional[str] = Field(default=None, description="the alert it was requested on; null for a monitor's")
+    signature_version: str = Field(description="the version that fired on the alert, or that the monitor saw")
     requested_by: Optional[str] = Field(default=None, description="the requester's username; null once deleted")
     requested_at: datetime
-    comment: Optional[str] = Field(default=None, description="the disposition comment, if there was one")
-    live: bool = Field(description="the alert's disposition is still in the FP class")
+    comment: Optional[str] = Field(
+        default=None, description="the disposition comment, if there was one, or the monitor's evidence")
+    monitor: Optional[str] = Field(default=None, description="the monitor that asked; null for an analyst's request")
+    monitor_reference: Optional[str] = Field(
+        default=None, description="what the monitor saw; it asks once per reference while the item is open")
+    live: bool = Field(description="the alert's disposition is still in the FP class; a monitor's request is live "
+                                   "while its item is open")
     can_withdraw: bool = Field(description="whether the caller may withdraw this request now")
 
 

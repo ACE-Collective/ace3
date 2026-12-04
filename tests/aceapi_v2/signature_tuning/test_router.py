@@ -15,7 +15,7 @@ from saq.configuration.config import get_config
 from saq.database.model import Alert, SignatureTuningItem, SignatureTuningRequest, User
 from saq.database.pool import get_db
 from saq.database.util.user_management import add_user, delete_user
-from saq.signature_tuning import request_tuning
+from saq.signature_tuning import request_monitor_tuning, request_tuning
 from tests.aceapi_v2.conftest import api_key_client, make_api_key
 from tests.saq.helpers import insert_alert_with_detections, person, write_alert_disposition
 
@@ -292,6 +292,65 @@ class TestRequests:
     @pytest.mark.asyncio
     async def test_an_unknown_item(self, client: AsyncClient):
         assert (await client.get(f"{URL}/items/987654/requests")).status_code == 404
+
+
+class TestMonitorRequests:
+    """A monitor's request has no alert (docs/SIGNATURE_TUNING.md, *Requests from monitors*)."""
+
+    @pytest.fixture
+    def monitored(self, unittest_user_id):
+        """SIG_A requested on an FP alert by the unittest analyst and by a monitor."""
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(unittest_user_id), "noise")
+        result = request_monitor_tuning(SIG_A, "hunt", "v-monitor", "data_health", "splunk:proxy:2026-11-02",
+                                        "row count fell 90%\nexpected 1200, saw 118", person(unittest_user_id))
+        return alert, result
+
+    @pytest.mark.asyncio
+    async def test_it_is_listed_with_its_monitor_and_no_alert(self, client: AsyncClient, monitored):
+        alert, result = monitored
+
+        response = await client.get(f"{URL}/items/{result.item_id}/requests")
+
+        assert response.status_code == 200, response.text
+        mine, monitors = response.json()["data"]
+        assert (mine["alert_uuid"], mine["monitor"], mine["monitor_reference"]) == (alert.uuid, None, None)
+        assert {key: monitors[key] for key in ("id", "alert_uuid", "monitor", "monitor_reference", "signature_version",
+                                               "requested_by", "comment", "live", "can_withdraw")} == {
+            "id": result.request_id, "alert_uuid": None, "monitor": "data_health",
+            "monitor_reference": "splunk:proxy:2026-11-02", "signature_version": "v-monitor",
+            "requested_by": "unittest", "comment": "row count fell 90%\nexpected 1200, saw 118", "live": True,
+            "can_withdraw": True}
+
+    @pytest.mark.asyncio
+    async def test_node_scoping_keeps_it(self, client: AsyncClient, monitored, monkeypatch):
+        _, result = monitored
+        monkeypatch.setattr(get_config().gui, "local_node_only", False)
+        monkeypatch.setattr(get_config().gui, "display_node_list", ["another-node"])
+
+        response = await client.get(f"{URL}/items/{result.item_id}/requests")
+
+        assert response.status_code == 200, response.text
+        assert [(row["id"], row["alert_uuid"]) for row in response.json()["data"]] == [(result.request_id, None)]
+
+    @pytest.mark.asyncio
+    async def test_it_counts_as_live_in_the_listing(self, client: AsyncClient, monitored):
+        alert, _ = monitored
+        write_alert_disposition(alert, "DELIVERY")
+
+        (item,) = (await client.get(f"{URL}/items")).json()["data"]
+
+        assert (item["signature_uuid"], item["live_requests"], item["total_requests"]) == (SIG_A, 1, 2)
+        assert "v-monitor" in item["versions"]
+
+    @pytest.mark.asyncio
+    async def test_withdrawing_it(self, client: AsyncClient, monitored):
+        _, result = monitored
+
+        response = await client.delete(f"{URL}/requests/{result.request_id}")
+
+        assert response.status_code == 200, response.text
+        assert (response.json()["state"], response.json()["total_requests"]) == ("open", 1)
 
 
 class TestWithdraw:

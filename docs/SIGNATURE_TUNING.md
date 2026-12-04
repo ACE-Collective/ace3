@@ -3,11 +3,12 @@
 > **Status: built.** The data model, the request writing behind the disposition dialog's
 > **Request signature tuning** checkbox, the alert page's per-signature list with its tuning status
 > and **Withdraw** link, liveness, withdrawing, the API with its filter screen and the
-> `signature:tune` permission, and the **Signatures → Tuning** page.
+> `signature:tune` permission, the **Signatures → Tuning** page, and requests from monitors.
 
 When an analyst dispositions an alert as a false positive, they can ask for the signatures that
-fired on it to be tuned. Each request goes into a work queue of signatures, listed on the
-**Signatures → Tuning** page. An external process reads the queue through the API, tunes the
+fired on it to be tuned. A monitor, such as an integration watching a data source's health, can ask
+for a signature to be tuned without an alert. Each request goes into a work queue of signatures,
+listed on the **Signatures → Tuning** page. An external process reads the queue through the API, tunes the
 signatures, and marks each one tuned or declined.
 
 The thing being tuned is the signature, not the alert. ACE already records which signatures fired
@@ -25,9 +26,9 @@ Out of scope for now:
 
 ## Concepts
 
-A **request** is one analyst asking for one signature to be tuned because of one alert. It records
-who asked, when, the signature version that fired on the alert, and the disposition comment if
-there was one.
+A **request** is one analyst asking for one signature to be tuned because of one alert, or one
+monitor asking with no alert (*Requests from monitors*). It records who asked, when, the signature
+version that fired on the alert, and the disposition comment if there was one.
 
 An **item** is one signature in the queue. It collects every request for that signature that
 arrived while it was open. A signature has at most one open item. A request for a signature with
@@ -142,7 +143,8 @@ uuids and the flash message says the tuning request was not saved.
 
 ### Re-dispositions
 
-A request is *live* while its alert's disposition is in the FP class. ACE computes this when it
+A request is *live* while its alert's disposition is in the FP class (a monitor's request, which
+has no alert, while its item is open: *Requests from monitors*). ACE computes this when it
 reads the queue, the same way it derives detection verdicts (`saq/detection_verdicts/effective.py`),
 so no disposition writer needs a hook. That matters because dispositions change through
 `set_dispositions()`, disposition review corrections, alert automation and SVS.
@@ -169,8 +171,35 @@ list or from the request list on the **Signatures → Tuning** page.
 - When the item has no requests left, live or not, ACE closes it as `declined` with the resolution
   comment "all requests withdrawn" and the withdrawer as `closed_by_user_id`. A consumer working on
   it then gets a 409 when it tries to close it, and moves on.
-- An AUDIT record names who withdrew which request, on which alert and signature, and whose
-  request it was.
+- An AUDIT record names who withdrew which request, on which alert (or from which monitor) and
+  signature, and whose request it was.
+
+### Requests from monitors
+
+A monitor is code that watches something other than an alert, such as an integration checking that
+a hunt's data source still delivers what it used to. When it sees a signature that needs work, it
+calls `request_monitor_tuning()` in `saq/signature_tuning.py` in-process, with the signature, its
+family and version, the monitor's name, a reference, a comment and the `ApiAuthResult` it acts as.
+There is no endpoint for it. The request has no alert (`alert_id` is NULL). It carries the monitor's
+name in `monitor`, the reference in `monitor_reference`, and the monitor's evidence in the comment,
+which may run over several lines.
+
+- It joins the signature's open item, or opens one, exactly as a disposition's request does, in one
+  private transaction under the item's row lock, and moves `last_requested_at`.
+- The reference names what the monitor saw, for example the data source and the day it went quiet.
+  A monitor that asks again with the same reference while the item is open writes nothing and gets
+  the first request's id back (`created` is false), so a monitor can ask on every run. A different
+  reference adds a request. Once the item closes, the same reference opens a new one. A unique index
+  on (`item_id`, `monitor`, `monitor_reference`) holds this.
+- A request with no alert has no disposition to change, so it is live while its item is open or in
+  progress. It keeps its item in the default listing and counts in the alert page's live count.
+- It is withdrawn like any other request: by its requester (the user the monitor's `auth` names) or
+  a holder of `signature:tune`. A monitor acting with no user, like a request whose user was
+  deleted, can be withdrawn only by a holder of `signature:tune`. Withdrawing its item's last
+  request declines the item.
+- It is not alert data, so node scoping (`node_scope_locations()`) hides it neither from the request
+  list nor from withdrawal.
+- An AUDIT record names the monitor, the reference, the signature, the item and the request.
 
 ## Data model
 
@@ -216,15 +245,20 @@ rule text.
 |---|---|---|
 | `id` | int PK | |
 | `item_id` | FK items, `CASCADE` | |
-| `alert_id` | FK alerts, `CASCADE` | |
+| `alert_id` | FK alerts, `CASCADE`, NULL | NULL for a monitor's request |
 | `signature_uuid` | varchar(36) | copied, so a request reads without its item |
 | `signature_version` | varchar(64) | the version that fired on this alert |
 | `user_id` | FK users, `SET NULL` | |
 | `requested_at` | timestamp | |
-| `comment` | text, NULL | the disposition comment, normalized (`normalize_comment`) |
+| `comment` | text, NULL | the disposition comment or the monitor's evidence, normalized (`normalize_comment`) |
+| `monitor` | varchar(64), NULL | the monitor that asked; NULL for an analyst's request |
+| `monitor_reference` | varchar(128), NULL | what the monitor saw |
 
-A unique index on (`item_id`, `alert_id`, `signature_uuid`) holds the "no double count" rule. An
-index on `alert_id` supports the live-request join and the cascade.
+A unique index on (`item_id`, `alert_id`, `signature_uuid`) holds the "no double count" rule, and
+one on (`item_id`, `monitor`, `monitor_reference`) holds it for monitors. Each has a NULL column on
+the other kind of request, and NULLs repeat in a unique index. An index on `alert_id` supports the
+live-request join and the cascade. Every read outer-joins the alert, so a monitor's request is
+counted and listed.
 
 State changes are written as AUDIT records (`log_audit`) and INFO log records. There is no history
 table: an item has one close, and its `closed_*` columns record it.
@@ -242,9 +276,9 @@ the API both call.
 | `GET /items` | `signature:read` | Items with `id`, `signature_uuid`, `signature_family`, `state`, `opened_at`, `updated_at`, `closed_at`, `live_requests`, `total_requests`, `last_requested_at`, `versions` (the distinct versions requested), and the resolution fields. Takes `changed_since` and the `f` filter list of the `signature_tuning` filter screen (below). |
 | `GET /items/export/ndjson`, `GET /items/export/csv` | `signature:read` | Every item the listing matches, streamed, with the same parameters as `GET /items` and no paging. |
 | `GET /items/{id}` | `signature:read` | One item. |
-| `GET /items/{id}/requests` | `signature:read` and `alert:read` | Its requests, with `id`, `alert_uuid`, `signature_version`, requester, `requested_at`, `comment`, `live`, and `can_withdraw` (whether the caller may withdraw it now). These are alert data, so they are scoped to the alerts this node shows (`node_scope_locations()`), as `GET /api/v2/detection-points` is. |
+| `GET /items/{id}/requests` | `signature:read` and `alert:read` | Its requests, with `id`, `alert_uuid` (null for a monitor's), `signature_version`, requester, `requested_at`, `comment`, `monitor` and `monitor_reference` (null for an analyst's), `live`, and `can_withdraw` (whether the caller may withdraw it now). These are alert data, so they are scoped to the alerts this node shows (`node_scope_locations()`), as `GET /api/v2/detection-points` is. A monitor's request has no alert and is always listed. |
 | `POST /items/{id}/state` | `signature:tune` | Body `{state, comment?, version?}`. Applies a transition from *Item states*, or 409. A comment is recorded only with `tuned` or `declined`, a version only with `tuned`, and either one elsewhere is a 422. Takes the item's row lock. |
-| `DELETE /requests/{id}` | `alert:write`, then the requester or `signature:tune` | Withdraws the request (*Withdrawing a request*). 403 for anyone else, 404 for a request on an alert outside the node's scope, 409 when its item is closed. Returns the item as it is afterwards. |
+| `DELETE /requests/{id}` | `alert:write`, then the requester or `signature:tune` | Withdraws the request (*Withdrawing a request*), an analyst's or a monitor's. 403 for anyone else, 404 for a request on an alert outside the node's scope, 409 when its item is closed. Returns the item as it is afterwards. |
 
 The item listing filters the way the other Signatures screens do. A `signature_tuning`
 `FilterScreen` in `saq/gui/filter_screens.py`, read with `signature:read` like `svs_samples`, has
@@ -292,13 +326,14 @@ request. A user new to the page gets two saved filters as quick filters
 tuned and declined items, and **All**, every item in any state.
 
 Selecting a signature opens its requests over the item's counts: each request's alert, linked to
-its page, the version, the requester, when it was made, the comment and whether it is live, and a
+its page (for a monitor's request, the monitor's name and reference), the version, the requester, when it was made, the comment and whether it is live, and a
 **Withdraw** button on each request whose `can_withdraw` is true. Withdrawing calls
 `DELETE /requests/{id}`, shows the item as the API returns it and reloads the list. A refusal shows
 the API's message over the requests. Reading requests needs `alert:read`, so a user without it
 gets the counts and a note saying so, and the page does not ask the API for the list.
 
-Comments, resolution comments and versions are placed as text (`textContent`), never as markup.
+Comments, resolution comments, versions and monitors' names and references are placed as text
+(`textContent`), never as markup. A comment keeps its line breaks.
 Withdrawing is the page's only action. The consumer changes states through the API, and state
 buttons for a human holding `signature:tune` can come later.
 
@@ -329,6 +364,12 @@ The list controller asks for `{api}/`, so `GET /items/` answers like `GET /items
 - The requester can withdraw their request, another analyst gets a 403, and a holder of
   `signature:tune` can withdraw anyone's. Withdrawing from a closed item gets a 409. Withdrawing
   moves the item's `updated_at`, and withdrawing its last request closes it as declined.
+- A monitor's request opens an item or joins the open one, and asking again with the same monitor
+  and reference adds nothing, even concurrently, while a different reference adds a request. It is
+  live while its item is open, keeps the item in the default listing, counts on the alert page, is
+  listed with no alert and its monitor fields (also under node scoping), and is withdrawn by its
+  requester or a holder of `signature:tune` but not by another analyst. An empty or overlong
+  monitor or reference is refused.
 - Permissions: `signature:read` can list but not change state, and `signature:tune` can change
   state. Listing requests without `alert:read` is refused, and requests on alerts outside the
   node's scope are not listed.
@@ -339,6 +380,7 @@ The list controller asks for `{api}/`, so `GET /items/` answers like `GET /items
   since the suite drives no browser: a row and an opened item show the item's fields, **Withdraw**
   is offered only where `can_withdraw` is true, a withdrawal deletes the request and shows the
   item the API returns, a refusal shows the API's message, a user without `alert:read` gets the
-  counts and the note with no call for the list, and markup in a comment stays text. The fake
+  counts and the note with no call for the list, a monitor's request shows its monitor and
+  reference instead of an alert link, and markup in a comment stays text. The fake
   page has an element for each id in the page's template and no others, so a run fails when the
   script looks up an id the template does not have.

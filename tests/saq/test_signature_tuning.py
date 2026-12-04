@@ -21,7 +21,9 @@ from saq.signature_tuning import (
     TuningNotFound,
     alert_tuning_status,
     change_state,
+    default_listing_conditions,
     item_counts,
+    request_monitor_tuning,
     request_tuning,
     withdraw_request,
 )
@@ -569,6 +571,228 @@ class TestWithdrawing:
     def test_an_unknown_request(self, analyst_id):
         with pytest.raises(TuningNotFound):
             withdraw_request(987654, person(analyst_id), may_withdraw_any=True, locations=None)
+
+
+MONITOR = "data_health"
+EVIDENCE = "row count fell 90%\nexpected 1200, saw 118"
+
+
+def _monitor_request(auth, reference: str = "splunk:proxy:2026-11-02", signature_uuid: str = SIG_A,
+                     monitor: str = MONITOR, comment: str | None = EVIDENCE):
+    return request_monitor_tuning(signature_uuid, "hunt", "v-monitor", monitor, reference, comment, auth)
+
+
+def _listed_by_default() -> list[int]:
+    db = get_db()
+    db.expire_all()
+    return list(db.execute(select(SignatureTuningItem.id).where(*default_listing_conditions())
+                           .order_by(SignatureTuningItem.id)).scalars())
+
+
+class TestMonitorRequests:
+    """A monitor asking for a signature to be tuned without an alert (*Requests from monitors*)."""
+
+    def test_a_monitor_request_opens_an_item(self, analyst_id, caplog):
+        caplog.set_level(logging.INFO)
+
+        result = request_monitor_tuning(SIG_A, "hunt", "v-monitor", MONITOR, "splunk:proxy:2026-11-02",
+                                        "row count fell 90%\r\nexpected 1200, saw 118  ", person(analyst_id))
+
+        (item,) = _items(SIG_A)
+        (request,) = _requests(item.id)
+        assert (result.item_id, result.request_id, result.created) == (item.id, request.id, True)
+        assert (item.state, item.active, item.signature_family) == ("open", True, "hunt")
+        assert (request.alert_id, request.monitor, request.monitor_reference, request.user_id,
+                request.signature_version, request.comment) == (
+            None, MONITOR, "splunk:proxy:2026-11-02", analyst_id, "v-monitor", EVIDENCE)
+        (record,) = audit_records(caplog, f"monitor {MONITOR} requested tuning")
+        assert (record.signature_uuid, record.monitor, record.monitor_reference, record.tuning_item_id,
+                record.tuning_request_id, record.actor_user_id) == (
+            SIG_A, MONITOR, "splunk:proxy:2026-11-02", item.id, request.id, analyst_id)
+
+    def test_a_monitor_request_joins_the_open_item_and_moves_it(self, analyst_id):
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        (before,) = _items(SIG_A)
+        requested_at, updated_at = before.last_requested_at, before.updated_at
+
+        result = _monitor_request(person(analyst_id))
+
+        (after,) = _items(SIG_A)
+        assert (result.item_id, result.created) == (before.id, True)
+        assert [(r.alert_id, r.monitor) for r in _requests(after.id)] == [(alert.id, None), (None, MONITOR)]
+        assert after.last_requested_at > requested_at
+        assert after.updated_at > updated_at
+
+    def test_asking_again_with_the_same_reference_adds_nothing(self, analyst_id, caplog):
+        caplog.set_level(logging.INFO)
+        first = _monitor_request(person(analyst_id))
+        (before,) = _items(SIG_A)
+        requested_at, updated_at = before.last_requested_at, before.updated_at
+
+        again = _monitor_request(person(analyst_id), comment="a newer reading")
+
+        (after,) = _items(SIG_A)
+        assert (again.item_id, again.request_id, again.created) == (first.item_id, first.request_id, False)
+        assert [r.comment for r in _requests(after.id)] == [EVIDENCE]
+        assert (after.last_requested_at, after.updated_at) == (requested_at, updated_at)
+        assert len(audit_records(caplog, f"monitor {MONITOR} requested tuning")) == 1
+
+    def test_another_reference_or_monitor_adds_a_request(self, analyst_id):
+        first = _monitor_request(person(analyst_id))
+
+        other_reference = _monitor_request(person(analyst_id), reference="splunk:proxy:2026-11-03")
+        other_monitor = _monitor_request(person(analyst_id), monitor="volume_watch")
+
+        assert (other_reference.created, other_monitor.created) == (True, True)
+        assert len({first.request_id, other_reference.request_id, other_monitor.request_id}) == 3
+        (item,) = _items(SIG_A)
+        assert len(_requests(item.id)) == 3
+
+    def test_the_same_reference_after_the_item_closed_opens_a_new_one(self, analyst_id):
+        first = _monitor_request(person(analyst_id))
+        change_state(first.item_id, "declined", person(analyst_id), comment="the source was down")
+
+        again = _monitor_request(person(analyst_id))
+
+        old, new = _items(SIG_A)
+        assert (old.id, old.state, new.id, new.state) == (first.item_id, "declined", again.item_id, "open")
+        assert again.created
+
+    @pytest.mark.parametrize("monitor, reference", [
+        ("", "splunk:proxy"), (MONITOR, ""), ("m" * 65, "splunk:proxy"), (MONITOR, "r" * 129)])
+    def test_a_missing_or_overlong_monitor_or_reference_is_refused(self, analyst_id, monitor, reference):
+        with pytest.raises(ValueError):
+            request_monitor_tuning(SIG_A, "hunt", "v-monitor", monitor, reference, None, person(analyst_id))
+
+        assert _items() == []
+
+    def test_concurrent_requests_with_the_same_reference_write_one(self, analyst_id):
+        barrier = threading.Barrier(2, timeout=30)
+        results, errors = [], []
+
+        def request():
+            try:
+                barrier.wait()
+                results.append(_monitor_request(person(analyst_id)))
+            except BaseException as e:  # handed to the test thread, which asserts on it
+                errors.append(e)
+
+        threads = [threading.Thread(target=request) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            # bounded: each thread runs one transaction, retried a few times at most
+            thread.join(timeout=60)
+
+        assert not any(thread.is_alive() for thread in threads)
+        assert errors == []
+        assert sorted(result.created for result in results) == [False, True]
+        (item,) = _items(SIG_A)
+        assert len(_requests(item.id)) == 1
+
+    def test_it_is_live_while_its_item_is_open(self, analyst_id):
+        result = _monitor_request(person(analyst_id))
+
+        counts = item_counts(get_db(), [result.item_id])[result.item_id]
+        assert (counts.live_requests, counts.total_requests, counts.versions) == (1, 1, ("v-monitor",))
+        assert _listed_by_default() == [result.item_id]
+
+        change_state(result.item_id, "in_progress", person(analyst_id))
+        assert item_counts(get_db(), [result.item_id])[result.item_id].live_requests == 1
+
+        change_state(result.item_id, "tuned", person(analyst_id))
+        assert item_counts(get_db(), [result.item_id])[result.item_id].live_requests == 0
+        assert _listed_by_default() == []
+
+    def test_it_keeps_an_item_whose_alerts_went_tp_in_the_default_listing(self, analyst_id):
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        write_alert_disposition(alert, "DELIVERY")
+        (item,) = _items(SIG_A)
+        assert _listed_by_default() == []
+
+        _monitor_request(person(analyst_id))
+
+        assert _listed_by_default() == [item.id]
+        counts = item_counts(get_db(), [item.id])[item.id]
+        assert (counts.live_requests, counts.total_requests) == (1, 2)
+
+    def test_the_alert_page_counts_it_but_it_is_not_the_alerts_to_withdraw(self, analyst_id):
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        _monitor_request(person(analyst_id))
+        (item,) = _items(SIG_A)
+
+        status = _status(alert, SIG_A, caller=analyst_id)[SIG_A]
+
+        assert (status.state, status.live_requests, status.request_id, status.can_withdraw) == (
+            "open", 2, _request_id(item.id, alert), True)
+
+    def test_the_alert_page_counts_it_on_an_item_with_only_monitor_requests(self, analyst_id):
+        alert = _alert(SIG_A)
+        _monitor_request(person(analyst_id))
+
+        status = _status(alert, SIG_A, caller=analyst_id, may_withdraw_any=True)[SIG_A]
+
+        assert (status.state, status.live_requests, status.request_id, status.can_withdraw) == ("open", 1, None, False)
+
+
+class TestWithdrawingMonitorRequests:
+    def test_the_requester_withdraws_it_and_the_last_one_declines_the_item(self, analyst_id, caplog):
+        caplog.set_level(logging.INFO)
+        result = _monitor_request(person(analyst_id))
+
+        withdrawal = withdraw_request(result.request_id, person(analyst_id), may_withdraw_any=False, locations=None)
+
+        (item,) = _items(SIG_A)
+        assert _requests(item.id) == []
+        assert (withdrawal.closed, withdrawal.alert_uuid, withdrawal.monitor) == (True, None, MONITOR)
+        assert (item.state, item.resolution_comment) == ("declined", ALL_REQUESTS_WITHDRAWN)
+        (record,) = audit_records(caplog, "withdrew signature tuning request")
+        assert f"from monitor {MONITOR} (reference splunk:proxy:2026-11-02)" in record.getMessage()
+        assert (record.alert_uuid, record.monitor, record.monitor_reference, record.requester_user_id) == (
+            None, MONITOR, "splunk:proxy:2026-11-02", analyst_id)
+
+    def test_another_analyst_is_refused(self, analyst_id, other_analyst_id):
+        result = _monitor_request(person(other_analyst_id, "tuning_other"))
+
+        with pytest.raises(TuningForbidden):
+            withdraw_request(result.request_id, person(analyst_id), may_withdraw_any=False, locations=None)
+
+        assert len(_requests(result.item_id)) == 1
+
+    def test_a_holder_of_signature_tune_withdraws_it(self, analyst_id, other_analyst_id):
+        alert = _alert(SIG_A)
+        request_tuning([alert.uuid], person(analyst_id))
+        result = _monitor_request(person(other_analyst_id, "tuning_other"))
+
+        withdrawal = withdraw_request(result.request_id, person(analyst_id), may_withdraw_any=True, locations=None)
+
+        assert withdrawal.closed is False
+        assert [r.alert_id for r in _requests(result.item_id)] == [alert.id]
+
+    def test_a_monitor_without_a_user_needs_signature_tune(self, analyst_id):
+        result = _monitor_request(person(None, "data_health"))
+
+        with pytest.raises(TuningForbidden):
+            withdraw_request(result.request_id, person(analyst_id), may_withdraw_any=False, locations=None)
+        withdraw_request(result.request_id, person(analyst_id), may_withdraw_any=True, locations=None)
+
+    def test_node_scoping_does_not_hide_it(self, analyst_id):
+        result = _monitor_request(person(analyst_id))
+
+        withdrawal = withdraw_request(result.request_id, person(analyst_id), may_withdraw_any=False,
+                                      locations=["another-node"])
+
+        assert withdrawal.closed
+
+    def test_a_closed_items_monitor_request_is_its_history(self, analyst_id):
+        result = _monitor_request(person(analyst_id))
+        change_state(result.item_id, "tuned", person(analyst_id))
+
+        with pytest.raises(TuningConflict):
+            withdraw_request(result.request_id, person(analyst_id), may_withdraw_any=True, locations=None)
 
 
 def test_deleting_an_alert_deletes_its_requests(analyst_id):
