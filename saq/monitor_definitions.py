@@ -101,3 +101,9 @@ MONITOR_CAS_INTEGRITY = Monitor(
     data_type=dict,
     description="A content-addressed storage object failed verification (corrupt, wrong key) or its index row points at bytes that are gone."
 )
+
+MONITOR_EXTERNAL_CHECK_LOCK_LOST = Monitor(
+    path="remediation.external_check_lock_lost",
+    data_type=dict,
+    description="An external remediation check worker's result was discarded because the collector had handed its row to another holder after lock_timeout_seconds (#1213). Repeated, the timeout is shorter than the queue's latency."
+)

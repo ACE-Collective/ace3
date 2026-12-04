@@ -127,7 +127,7 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
             )
             logging.error(f"probe {self.probe.name} raised: {e}")
 
-        persist_probe_outcome(
+        written = persist_probe_outcome(
             work.id,
             outcome,
             retry_count=work.retry_count,
@@ -138,7 +138,11 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
 
         kind = outcome.kind
         if kind is ProbeOutcomeKind.RATE_LIMITED:
+            # the vendor refused this node whether or not the release landed
             self._pause_for_rate_limit(work, outcome)
+        elif not written:
+            # persist_probe_outcome logged why; a verdict line here would report one that was discarded
+            return
         elif kind is ProbeOutcomeKind.FOUND_EVENTS:
             logging.info(
                 f"CONFIRMED {self.probe.name} {work.observable_type} {work.observable_value} "

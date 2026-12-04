@@ -269,9 +269,11 @@ is written there, change the tag to point at it.
 - **An external remediation check is written only by the caller that owns it.** The worker owns
   a row while it still holds the lock the collector gave it; a caller with no lock (an analysis
   module probing synchronously) owns it only while no worker holds it and it is unfinished. Every
-  write in `persistence.py` carries that condition and returns whether it landed, so a module's
-  verdict and the worker's outcome never overwrite each other and a finished check is never
-  reopened. See `saq/remediation/external/persistence.py::_owned_by`. [#1404]
+  write in `persistence.py` carries that condition and returns whether it landed, so none of them
+  overwrites a module's verdict, a worker's outcome or a finished check. The collector's own lock
+  UPDATE (`QueueCollector.collect_work_items`) is not conditional: a module verdict that lands
+  between its SELECT and its UPDATE is reopened and then overwritten by the worker, until #1213
+  makes it so. See `saq/remediation/external/persistence.py::_owned_by`. [#1404]
 
 ## 7. Engine: one work item
 

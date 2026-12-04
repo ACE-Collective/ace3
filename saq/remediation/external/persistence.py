@@ -4,21 +4,18 @@ analysis-module probes.
 Translating a :class:`ProbeOutcome` into a check-row update is the same logic
 regardless of who called the probe — extracting it keeps the worker and the
 analysis modules in lock-step on terminal-vs-retry decisions.
-
-Two kinds of caller finish the same row: the worker, which holds the lock the collector put on it,
-and an analysis module probing synchronously, which holds none. Every write here is conditional on
-the caller owning the row (:func:`_owned_by`), so neither overwrites the other, and a finished row
-is never reopened.
 """
 from datetime import UTC, datetime
 import json
 import logging
 from typing import Optional
 
-from sqlalchemy import and_
+from sqlalchemy import and_, select
 
 from saq.database.model import ExternalRemediationCheck
 from saq.database.pool import get_db
+from saq.monitor import emit_monitor
+from saq.monitor_definitions import MONITOR_EXTERNAL_CHECK_LOCK_LOST
 from saq.remediation.external.types import (
     CheckResult,
     CheckStatus,
@@ -199,10 +196,29 @@ def _write(check_id: int, values: dict, lock: Optional[str], what: str) -> bool:
     if not written:
         extra = {"check_id": check_id, "lock": lock}
         if lock is not None:
-            # the collector took the row back after lock_timeout_seconds (#1213): its new holder decides it
-            logging.warning(f"external_remediation_check.id={check_id}: {what} not recorded: the row is no "
-                            f"longer locked by {lock}", extra=extra)
+            _log_lost_lock(check_id, lock, what, extra)
         else:
             logging.info(f"external_remediation_check.id={check_id}: {what} not recorded: a worker holds the "
                          f"row or it is finished", extra=extra)
     return written
+
+
+def _log_lost_lock(check_id: int, lock: str, what: str, extra: dict):
+    """Say why a worker's write did not land. Only a row the collector handed to another holder means
+    something is wrong; the row is read again here, on this rare path, to tell that from a finished one."""
+    row = get_db().execute(
+        select(ExternalRemediationCheck.lock, ExternalRemediationCheck.status, ExternalRemediationCheck.result)
+        .where(ExternalRemediationCheck.id == check_id)
+    ).one_or_none()
+    get_db().commit()
+    prefix = f"external_remediation_check.id={check_id}: {what} not recorded"
+    if row is None:
+        logging.info(f"{prefix}: the row was deleted", extra=extra)
+    elif row.status == CheckStatus.COMPLETED.value:
+        # e.g. CANCELLED by the disposition sweep while the worker was probing
+        logging.info(f"{prefix}: the row was finished as {row.result} without it", extra=extra)
+    else:
+        # the collector took the row back after lock_timeout_seconds (#1213): its new holder decides it
+        logging.warning(f"{prefix}: the row is no longer locked by {lock} but by {row.lock}",
+                        extra={**extra, "holder": row.lock})
+        emit_monitor(MONITOR_EXTERNAL_CHECK_LOCK_LOST, {"check_id": check_id, "lock": lock, "holder": row.lock})
