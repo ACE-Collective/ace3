@@ -37,8 +37,13 @@ def persist_probe_outcome(
     if now is None:
         now = datetime.now(UTC)
 
-    next_retry_count = retry_count + 1
     kind = outcome.kind
+    if kind is ProbeOutcomeKind.RATE_LIMITED:
+        # the vendor never looked at the target, so this was not an attempt
+        release_check(check_id, outcome.message)
+        return
+
+    next_retry_count = retry_count + 1
 
     new_status: str
     new_result: Optional[str]
@@ -93,6 +98,26 @@ def persist_probe_outcome(
     get_db().execute(
         ExternalRemediationCheck.__table__.update()
         .values(**update_values)
+        .where(ExternalRemediationCheck.id == check_id)
+    )
+    get_db().commit()
+
+
+def release_check(check_id: int, message: Optional[str]) -> None:
+    """Unlock a check without counting an attempt.
+
+    ``retry_count`` and ``update_time`` stay as they were, so the row is due again as soon as
+    the collector looks: what delays the next call is the worker's rate-limit pause, not the
+    row's backoff.
+    """
+    get_db().execute(
+        ExternalRemediationCheck.__table__.update()
+        .values(
+            lock=None,
+            lock_time=None,
+            status=CheckStatus.NEW.value,
+            result_message=message,
+        )
         .where(ExternalRemediationCheck.id == check_id)
     )
     get_db().commit()
