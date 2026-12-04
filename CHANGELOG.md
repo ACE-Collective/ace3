@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project (tries to) adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.152] - 2026-12-04
+
+- [Let an integration filter its dependencies' warnings for the whole test run](https://github.com/ACE-Collective/ace3/pull/1411)
+- [Give Observable a normalize_value hook for a value's canonical form](https://github.com/ACE-Collective/ace3/pull/1409)
+- [Add a shared cross-process rate limit for vendor calls](https://github.com/ACE-Collective/ace3/pull/1407)
+- [Finish an external remediation check only as its owner](https://github.com/ACE-Collective/ace3/pull/1406)
+- [Let a probe report a vendor rate limit without spending an attempt](https://github.com/ACE-Collective/ace3/pull/1403)
+- [Drop rapid7 from the hunt types docs/HUNTS.md lists](https://github.com/ACE-Collective/ace3/pull/1398)
+
 ## [3.0.151] - 2026-12-03
 
 - [Remediation filter: don't credit a probe with another source's removal](https://github.com/ACE-Collective/ace3/pull/1396)
