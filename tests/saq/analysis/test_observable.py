@@ -432,13 +432,31 @@ def test_phone_number_observable_normalized_on_load():
     assert loaded.get_observable(observable.uuid).value == '+12025550143'
 
 @pytest.mark.unit
-def test_unparseable_stored_phone_number_does_not_break_load():
+@pytest.mark.parametrize('stored_value', ['12345', '020 7946 0958', '0044 20 7946 0958', '202 555 0143 x12', '+1 202 155 0143'])
+def test_unparseable_stored_phone_number_is_kept(caplog, stored_value):
+    # an alert saved before phone_number was normalized holds values the class now rejects;
+    # loading and saving it again must not delete them, or what the alert contained changes after the fact
     root = create_root_analysis()
     observable = root.add_observable_by_spec(F_PHONE_NUMBER, '+12025550143')
-    observable._value = '12345'
+    observable.add_tag('callback')
+    observable.add_detection_point('known callback number')
+    observable._value = stored_value
     root.save()
+
     loaded = load_root(root.storage_dir)
-    assert loaded.get_observable(observable.uuid) is None
+    kept = loaded.get_observable(observable.uuid)
+    assert kept is not None
+    assert kept.type == F_PHONE_NUMBER
+    assert kept.value == stored_value
+    assert kept.has_tag('callback')
+    assert kept.has_detection_points()
+    assert root.uuid in caplog.text and observable.uuid in caplog.text
+
+    loaded.save()
+    reloaded = load_root(root.storage_dir).get_observable(observable.uuid)
+    assert reloaded.value == stored_value
+    assert reloaded.has_tag('callback')
+    assert reloaded.has_detection_points()
 
 @pytest.mark.unit
 def test_display_added_time():

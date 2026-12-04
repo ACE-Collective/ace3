@@ -128,6 +128,11 @@ class Observable(BaseNode):
     # observable properties and methods
     # ------------------------------------------------------------------------
 
+    # a stored value that normalize_value now rejects is dropped when its alert loads, which is how the
+    # empty-content hashes were purged from old alerts. A type whose old values are still the record of
+    # what an alert held sets this to keep them as they were stored.
+    keep_rejected_stored_value = False
+
     @classmethod
     def normalize_value(cls, value: str) -> Optional[str]:
         """Returns the canonical form of the given value for this type, or None if it is not a valid value.
