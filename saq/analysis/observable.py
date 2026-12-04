@@ -19,6 +19,10 @@ if TYPE_CHECKING:
     from saq.analysis.analysis import Analysis
     from saq.modules.base_module import AnalysisModule
 
+class ObservableValueError(ValueError):
+    """Raised when a value is not valid for its observable type."""
+    pass
+
 class Observable(BaseNode):
     """Represents a piece of information discovered in an analysis that can itself be analyzed."""
 
@@ -124,10 +128,27 @@ class Observable(BaseNode):
     # observable properties and methods
     # ------------------------------------------------------------------------
 
+    @classmethod
+    def normalize_value(cls, value: str) -> Optional[str]:
+        """Returns the canonical form of the given value for this type, or None if it is not a valid value.
+        A type whose values have more than one notation overrides this one method: the value setter,
+        _compare_value (in-tree dedup, get_observable_by_spec) and matches (observable exclusions)
+        all go through it, so the three cannot disagree."""
+        return value
+
+    def _normalize_other_value(self, value):
+        """Returns another value in canonical form, or as-is when it is not a valid value of this type,
+        so that it compares unequal instead of raising."""
+        if not isinstance(value, str):
+            return value
+
+        normalized = self.normalize_value(value)
+        return value if normalized is None else normalized
+
     def matches(self, value: str) -> bool:
         """Returns True if the given value matches this value of this observable.
         This can be overridden to provide more advanced matching such as CIDR for ipv4."""
-        return self.value == value
+        return self.value == self._normalize_other_value(value)
 
     # observable properties and methods
     # ------------------------------------------------------------------------
@@ -166,6 +187,12 @@ class Observable(BaseNode):
 
     @value.setter
     def value(self, value):
+        if value is not None:
+            normalized = self.normalize_value(value)
+            if normalized is None:
+                raise ObservableValueError(f"{value} is not a valid {self.type} value")
+            value = normalized
+
         self._value = value
 
     def _initialize_sha256_hasher(self) -> hashlib.sha256:
@@ -773,8 +800,8 @@ class Observable(BaseNode):
 
     def _compare_value(self, other_value):
         """Default implementation to compare the value of this observable to the value of another observable.
-           By default does == comparison, can be overridden."""
-        return self.value == other_value
+           By default does == comparison of the canonical forms, can be overridden."""
+        return self.value == self._normalize_other_value(other_value)
 
     def __eq__(self, other):
         if not isinstance(other, Observable):

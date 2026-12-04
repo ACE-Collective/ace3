@@ -768,8 +768,8 @@ class AnalysisExecutor:
         if not work_item.observable:
             return ObservableExclusionResult.OK
 
-        # is this observable globally excluded? matches() is exact for most
-        # observable types, CIDR-aware for ip/ipv4 and notation-blind for mac_address
+        # is this observable globally excluded? matches() compares canonical forms
+        # (Observable.normalize_value) and is CIDR-aware for ip/ipv4
         excluded = any(
             work_item.observable.matches(exclusion)
             for exclusion in self.config.observable_exclusions.get(
