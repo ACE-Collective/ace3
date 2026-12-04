@@ -39,3 +39,15 @@ class TestProbeOutcome:
         # the validator counts ``found_events is not None``, not truthiness.
         outcome = ProbeOutcome(found_events=[])
         assert outcome.kind is ProbeOutcomeKind.FOUND_EVENTS
+
+    def test_rate_limited_kind(self):
+        outcome = ProbeOutcome(rate_limited_seconds=61)
+        assert outcome.kind is ProbeOutcomeKind.RATE_LIMITED
+
+    def test_rate_limited_needs_a_positive_wait(self):
+        with pytest.raises(ValueError):
+            ProbeOutcome(rate_limited_seconds=0)
+
+    def test_rate_limited_is_exclusive(self):
+        with pytest.raises(ValueError):
+            ProbeOutcome(rate_limited_seconds=5, pending=True)

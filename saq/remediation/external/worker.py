@@ -7,6 +7,8 @@ state) live in the persistence helper so that synchronous-first-probe callers
 """
 from datetime import UTC, datetime, timedelta
 import logging
+from threading import Lock
+import time
 
 from saq.queue_service import QueueWorker
 from saq.remediation.external.database import find_superseding_confirmation
@@ -14,6 +16,7 @@ from saq.remediation.external.persistence import (
     finalize_expired,
     finalize_superseded,
     persist_probe_outcome,
+    release_check,
 )
 from saq.remediation.external.probe import ExternalRemediationProbe
 from saq.remediation.external.types import (
@@ -24,12 +27,21 @@ from saq.remediation.external.types import (
 )
 
 
+# the longest a vendor's Retry-After may stop a probe's threads, so a bad header cannot stall a probe;
+# under the collector's default lock timeout (300s), so a waiting row is not taken back meanwhile
+MAX_RATE_LIMIT_PAUSE_SECONDS = 240
+
+
 class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
     """One worker = one probe = N threads pulling from a shared in-memory queue."""
 
     def __init__(self, probe: ExternalRemediationProbe):
         super().__init__()
         self.probe = probe
+        # time.monotonic() before which no thread of this probe calls the vendor; a vendor's rate
+        # limit covers every call the probe makes, so one refusal pauses all of its threads
+        self._paused_until = 0.0
+        self._pause_lock = Lock()
 
     @property
     def name(self) -> str:
@@ -82,6 +94,15 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
             finalize_superseded(work.id, superseded_reason, now=now)
             return
 
+        if not self._wait_out_rate_limit_pause(work):
+            return
+        # the pause may have lasted minutes: the attempt is made, and recorded, now, and only before
+        # the deadline (recorded at the time before the wait, the row would be due again at once)
+        now = datetime.now(UTC)
+        if deadline <= now:
+            finalize_expired(work.id, now=now)
+            return
+
         target = ProbeTarget(
             observable_type=work.observable_type,
             observable_value=work.observable_value,
@@ -115,7 +136,9 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
         )
 
         kind = outcome.kind
-        if kind is ProbeOutcomeKind.FOUND_EVENTS:
+        if kind is ProbeOutcomeKind.RATE_LIMITED:
+            self._pause_for_rate_limit(work, outcome)
+        elif kind is ProbeOutcomeKind.FOUND_EVENTS:
             logging.info(
                 f"CONFIRMED {self.probe.name} {work.observable_type} {work.observable_value} "
                 f"with {len(outcome.found_events or [])} event(s)"
@@ -127,10 +150,36 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
         elif kind is ProbeOutcomeKind.PENDING:
             logging.info(
                 f"PENDING {self.probe.name} {work.observable_type} {work.observable_value} "
-                f"(attempt {work.retry_count + 1}/{work.max_retries})"
+                f"(attempt {work.retry_count + 1}/{work.max_retries}): {outcome.message}"
             )
         else:
             logging.warning(
                 f"ERROR {self.probe.name} {work.observable_type} {work.observable_value}: "
                 f"{outcome.transient_error or outcome.permanent_error}"
             )
+
+    def _wait_out_rate_limit_pause(self, work: CheckWorkItem) -> bool:
+        """Wait until the probe's rate-limit pause is over. False when the service began stopping
+        during the wait: the row is then released, unattempted, for the next run to take."""
+        with self._pause_lock:
+            remaining = self._paused_until - time.monotonic()
+        # bounded by MAX_RATE_LIMIT_PAUSE_SECONDS, and cut short by stop()
+        if remaining > 0 and self.shutdown_event.wait(remaining):
+            release_check(work.id, "released unattempted: stopping during a rate-limit pause")
+            return False
+        return True
+
+    def _pause_for_rate_limit(self, work: CheckWorkItem, outcome: ProbeOutcome):
+        seconds = min(outcome.rate_limited_seconds, MAX_RATE_LIMIT_PAUSE_SECONDS)
+        with self._pause_lock:
+            until = time.monotonic() + seconds
+            # every thread with a call in flight is refused too: only the one that moves the pause
+            # out reports it
+            if until <= self._paused_until:
+                return
+            self._paused_until = until
+        logging.info(
+            f"RATE_LIMITED {self.probe.name} {work.observable_type} {work.observable_value}: "
+            f"pausing {self.probe.name} probes for {seconds:.0f} seconds ({outcome.message})",
+            extra={"probe_name": self.probe.name, "pause_seconds": seconds},
+        )
