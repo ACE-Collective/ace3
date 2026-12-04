@@ -594,6 +594,28 @@ integration_vendor:
 fixtures those depend on (`_override_db_session`, `valid_api_key`, `test_user`, `session`,
 `connection`, `engine`). The routes are served by the same app the core tests use.
 
+## Keeping under a vendor's rate limit
+
+A vendor's limit is per customer, and an integration's client calls it from every engine worker
+and node, so a limiter in one process cannot keep it. `saq/rate_limit.py` keeps the count in
+Redis, under a name of your choosing (`"<vendor>:<endpoint>"`):
+
+```python
+from saq.rate_limit import pause, take_slot
+
+wait = take_slot("acme:search", budget=5, window_seconds=60, fail_open=True)
+if wait:
+    ...  # nothing was sent: retry after `wait` seconds (delay the analysis, pause the probe)
+resp = session.post(...)
+if resp.status_code == 429:
+    pause("acme:search", retry_after_seconds)  # every process waits it out, not only this one
+```
+
+Neither call waits. `fail_open` says what happens while Redis is down: `True` lets the call go
+ahead, for a vendor whose own limit still holds and answers with a 429; `False` holds it back for
+a window. Cap a vendor's `Retry-After` before passing it to `pause()`, which refuses a pause that
+never ends.
+
 ## Notes
 
 - Python analyzers in vscode/cursor have to be updated to reference the `src` directories in the integrations.

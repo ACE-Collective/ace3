@@ -655,7 +655,10 @@ REDIS_DB_FOR_DETECTION_B = 5
 REDIS_DB_BG_TASKS = 6
 REDIS_DB_CELERY = 7
 # REDIS_DB_HUNT_CACHE = 8 is declared with the hunt constants above
-REDIS_DB_AI_RATE_LIMIT = 9
+# rate limits shared by every process: saq/rate_limit.py and the AI API's limiter
+REDIS_DB_RATE_LIMIT = 9
+# the database's earlier name, still imported by integrations
+REDIS_DB_AI_RATE_LIMIT = REDIS_DB_RATE_LIMIT
 
 # valid summary detail formats
 SUMMARY_DETAIL_FORMAT_PRE = 'pre' # preformatted
