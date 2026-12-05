@@ -159,30 +159,6 @@ def test_worker_transient_errors_terminate_after_max_retries_in_a_row(make_check
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("outcome, answered", [
-    (ProbeOutcome(pending=True), True),
-    (ProbeOutcome(not_found=True), True),
-    (ProbeOutcome(found_events=[{"source": "fake", "event_type": "auto_remediated",
-                                 "timestamp": "2026-05-13T12:00:00Z", "description": "Auto-Remediated",
-                                 "target": "alice@example.com"}]), True),
-    (ProbeOutcome(transient_error="boom"), False),
-    (ProbeOutcome(permanent_error="bad request"), False),
-])
-def test_worker_records_when_its_probe_last_answered(make_check, outcome, answered):
-    worker = ExternalRemediationCheckWorker(FakeProbe(outcome_factory=lambda t: outcome))
-    check = make_check(max_retries=40, **COLLECTED)
-
-    before = datetime.now(timezone.utc)
-    worker.process(_work_item_from(check, max_retries=40))
-
-    last_answer_at = worker.last_answer_at()
-    if answered:
-        assert last_answer_at is not None and last_answer_at >= before
-    else:
-        assert last_answer_at is None
-
-
-@pytest.mark.integration
 def test_worker_permanent_error_terminates_without_retries(make_check):
     """A permanent error finalizes the row as COMPLETED+ERROR on the first
     attempt, even with retries still available."""

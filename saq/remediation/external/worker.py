@@ -9,7 +9,6 @@ from datetime import UTC, datetime, timedelta
 import logging
 from threading import Lock
 import time
-from typing import Optional
 
 from saq.queue_service import QueueWorker
 from saq.remediation.external.database import find_superseding_confirmation
@@ -32,9 +31,6 @@ from saq.remediation.external.types import (
 # under the collector's default lock timeout (300s), so a waiting row is not taken back meanwhile
 MAX_RATE_LIMIT_PAUSE_SECONDS = 240
 
-# the outcomes in which the vendor looked at the target and answered
-ANSWERED_KINDS = frozenset({ProbeOutcomeKind.FOUND_EVENTS, ProbeOutcomeKind.NOT_FOUND, ProbeOutcomeKind.PENDING})
-
 
 class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
     """One worker = one probe = N threads pulling from a shared in-memory queue."""
@@ -46,10 +42,6 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
         # limit covers every call the probe makes, so one refusal pauses all of its threads
         self._paused_until = 0.0
         self._pause_lock = Lock()
-        # the start of the latest attempt the vendor answered, kept in memory, so each node knows only
-        # its own probe's answers; the collector retries rows that failed before it (retry_delay_seconds)
-        self._last_answer_at: Optional[datetime] = None
-        self._answer_lock = Lock()
 
     @property
     def name(self) -> str:
@@ -63,12 +55,6 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
         """The probe's configured retry backoff, consumed by the collector's
         eligibility check."""
         return (self.probe.initial_delay_seconds, self.probe.max_delay_seconds)
-
-    def last_answer_at(self) -> Optional[datetime]:
-        """When this probe's vendor last answered a call (the attempt's start, UTC), consumed by the
-        collector's eligibility check; None until it has."""
-        with self._answer_lock:
-            return self._last_answer_at
 
     def describe(self, work_item: CheckWorkItem) -> str:
         return (
@@ -142,11 +128,6 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
                 message=f"probe raised {e.__class__.__name__}",
             )
             logging.error(f"probe {self.probe.name} raised: {e}")
-
-        if outcome.kind in ANSWERED_KINDS:
-            with self._answer_lock:
-                if self._last_answer_at is None or now > self._last_answer_at:
-                    self._last_answer_at = now
 
         written = persist_probe_outcome(
             work.id,

@@ -131,8 +131,7 @@ def summarize_alert_checks(
 ) -> ProbeFooter:
     """Build the per-probe footer summary the template renders. ``backoff_delays`` gives the
     (initial, max) delay of a probe's rows, so the next attempt shown is when the daemon will
-    poll. The one exception: once its probe answers again, the daemon retries a row whose last call
-    failed sooner than shown, which only the daemon's memory records."""
+    poll."""
     if now is None:
         now = datetime.now(timezone.utc)
 
