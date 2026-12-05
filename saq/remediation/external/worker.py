@@ -132,6 +132,7 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
             outcome,
             retry_count=work.retry_count,
             max_retries=work.max_retries,
+            error_streak=work.error_streak,
             now=now,
             lock=work.lock,
         )
@@ -157,10 +158,16 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
                 f"PENDING {self.probe.name} {work.observable_type} {work.observable_value} "
                 f"(attempt {work.retry_count + 1}/{work.max_retries}): {outcome.message}"
             )
+        elif kind is ProbeOutcomeKind.TRANSIENT_ERROR:
+            logging.warning(
+                f"ERROR {self.probe.name} {work.observable_type} {work.observable_value} "
+                f"({work.error_streak + 1} in a row): {outcome.transient_error}",
+                extra={"probe_name": self.probe.name, "error_streak": work.error_streak + 1},
+            )
         else:
             logging.warning(
                 f"ERROR {self.probe.name} {work.observable_type} {work.observable_value}: "
-                f"{outcome.transient_error or outcome.permanent_error}"
+                f"{outcome.permanent_error}"
             )
 
     def _wait_out_rate_limit_pause(self, work: CheckWorkItem) -> bool:

@@ -3648,7 +3648,13 @@ class ExternalRemediationCheck(Base):
     update_time: Mapped[Optional[datetime]] = mapped_column(
         TIMESTAMP, nullable=True, index=True, server_default=None)
 
+    # attempts the vendor answered; the backoff doubles with each one
     retry_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text('0'))
+
+    # transient errors since the last answer. They back off on their own schedule, so a failing
+    # vendor neither moves the row along its backoff nor spends its answered attempts
+    error_streak: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text('0'))
 
     # Per-row caps. The probe class supplies the values; we persist them on the
@@ -3687,6 +3693,7 @@ class ExternalRemediationCheck(Base):
             'insert_date': self.insert_date,
             'update_time': self.update_time,
             'retry_count': self.retry_count,
+            'error_streak': self.error_streak,
             'max_retries': self.max_retries,
             'deadline': self.deadline,
             'last_error': self.last_error,

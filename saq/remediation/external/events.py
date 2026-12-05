@@ -4,12 +4,12 @@ from datetime import datetime, timedelta, timezone
 import json
 import logging
 from dataclasses import dataclass
-from typing import Optional
+from typing import Callable, Optional
 
 from saq.database.model import ExternalRemediationCheck
+from saq.remediation.external.collector import configured_backoff_delays, retry_delay_seconds
 from saq.remediation.external.types import CheckResult, CheckStatus
 from saq.remediation.timeline import RemediationEvent
-from saq.util.time import calculate_backoff_delay
 
 
 def event_to_payload_dict(event: RemediationEvent) -> dict:
@@ -126,11 +126,12 @@ class ProbeFooter:
 def summarize_alert_checks(
     checks: list[ExternalRemediationCheck],
     *,
-    initial_retry_delay_seconds: int = 60,
-    max_retry_delay_seconds: int = 3600,
+    backoff_delays: Callable[[str], tuple[int, int]] = configured_backoff_delays,
     now: Optional[datetime] = None,
 ) -> ProbeFooter:
-    """Build the per-probe footer summary the template renders."""
+    """Build the per-probe footer summary the template renders. ``backoff_delays`` gives the
+    (initial, max) delay of a probe's rows, so the next attempt shown is when the daemon will
+    poll."""
     if now is None:
         now = datetime.now(timezone.utc)
 
@@ -158,11 +159,7 @@ def summarize_alert_checks(
         for c in group:
             if c.status == CheckStatus.COMPLETED.value:
                 continue
-            delay = calculate_backoff_delay(
-                c.retry_count,
-                initial_retry_delay_seconds,
-                max_retry_delay_seconds,
-            )
+            delay = retry_delay_seconds(c.retry_count, c.error_streak, *backoff_delays(c.probe_name))
             base = c.update_time or c.insert_date
             if base is None:
                 continue

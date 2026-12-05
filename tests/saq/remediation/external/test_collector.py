@@ -8,6 +8,7 @@ from saq.database.pool import get_db
 from saq.remediation.external.collector import (
     ExternalRemediationCheckCollector,
     build_work_item,
+    retry_delay_seconds,
 )
 from saq.remediation.external.types import CheckResult, CheckStatus, ProbeOutcome
 from saq.remediation.external.worker import ExternalRemediationCheckWorker
@@ -233,3 +234,37 @@ def test_collect_skips_check_still_queued_after_lock_timeout(make_check, db_aler
     # finished, it is not collected again, and a new check is
     new_check_id = make_check(alert_uuid=alert_uuid).id
     assert [item.id for item in collector.collect_work_items()] == [new_check_id]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("retry_count, error_streak, expected", [
+    (0, 0, 15),      # answered nothing yet
+    (3, 0, 120),     # doubles with each answer: 15 * 2^3
+    (9, 0, 7200),    # capped
+    (3, 1, 15),      # an error retries at the initial delay, wherever the row's backoff stood
+    (9, 1, 15),
+    (3, 2, 30),      # errors in a row double among themselves
+    (0, 20, 7200),   # and are capped too
+])
+def test_retry_delay_follows_answers_and_errors_apart(retry_count, error_streak, expected):
+    assert retry_delay_seconds(retry_count, error_streak, 15, 7200) == expected
+
+
+@pytest.mark.integration
+def test_collect_retries_an_errored_row_at_the_error_delay(make_check, collector_with_listener):
+    collector, _ = collector_with_listener
+    # four answers put this row 60 * 2^4 = 960s out; one error since brings it back to 60s
+    check = make_check(retry_count=4, error_streak=1,
+                       update_time=datetime.now(timezone.utc) - timedelta(seconds=90))
+
+    assert [w.id for w in collector.collect_work_items()] == [check.id]
+
+
+@pytest.mark.integration
+def test_collect_backs_off_errors_in_a_row(make_check, collector_with_listener):
+    collector, _ = collector_with_listener
+    # the third error in a row waits 60 * 2^2 = 240s
+    make_check(retry_count=0, error_streak=3,
+               update_time=datetime.now(timezone.utc) - timedelta(seconds=90))
+
+    assert collector.collect_work_items() == []

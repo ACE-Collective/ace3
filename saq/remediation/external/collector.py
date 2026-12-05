@@ -8,10 +8,35 @@ import json
 import logging
 from typing import Optional
 
+from saq.configuration.config import get_config, get_service_config
+from saq.constants import SERVICE_EXTERNAL_REMEDIATION_CHECK
 from saq.database.model import ExternalRemediationCheck
 from saq.queue_service import QueueCollector
 from saq.remediation.external.types import CheckWorkItem
 from saq.util.time import calculate_backoff_delay
+
+
+def retry_delay_seconds(retry_count: int, error_streak: int, initial_delay: int, max_delay: int) -> int:
+    """How long after its last attempt a pending row is due again.
+
+    The delay doubles with each answer the vendor gave. A call that failed is retried at the
+    initial delay wherever the row's backoff stood, and failures in a row double among themselves,
+    so an outage neither pushes a check hours out nor calls a broken vendor at the initial rate."""
+    if error_streak > 0:
+        return calculate_backoff_delay(error_streak - 1, initial_delay, max_delay)
+    return calculate_backoff_delay(retry_count, initial_delay, max_delay)
+
+
+def configured_backoff_delays(probe_name: str) -> tuple[int, int]:
+    """The (initial, max) delay the daemon polls a probe's rows on: the probe's own, else the
+    service's fallback, which the collector uses for a probe it has no worker for."""
+    try:
+        probe = get_config().get_external_remediation_probe_config(probe_name)
+    except ValueError:
+        # a probe that is no longer configured
+        service = get_service_config(SERVICE_EXTERNAL_REMEDIATION_CHECK)
+        return (service.initial_retry_delay_seconds, service.max_retry_delay_seconds)
+    return (probe.initial_delay_seconds, probe.max_delay_seconds)
 
 
 def _decode_context(row: ExternalRemediationCheck) -> Optional[dict]:
@@ -49,6 +74,7 @@ def build_work_item(row: ExternalRemediationCheck) -> CheckWorkItem:
         observable_value=row.observable_value,
         alert_uuid=row.alert_uuid,
         retry_count=row.retry_count,
+        error_streak=row.error_streak,
         max_retries=row.max_retries,
         deadline=row.deadline,
         context=_decode_context(row),
@@ -93,8 +119,8 @@ class ExternalRemediationCheckCollector(QueueCollector[CheckWorkItem]):
         return (self.initial_retry_delay_seconds, self.max_retry_delay_seconds)
 
     def ready(self, rows: list[ExternalRemediationCheck]) -> list[ExternalRemediationCheck]:
-        """Rows past their per-row exponential-backoff delay, and every row
-        past its deadline, so the worker can mark it EXPIRED."""
+        """Rows past their retry delay (:func:`retry_delay_seconds`), and every row past its
+        deadline, so the worker can mark it EXPIRED."""
         ready: list[ExternalRemediationCheck] = []
         now = datetime.now(UTC)
         for c in rows:
@@ -107,7 +133,7 @@ class ExternalRemediationCheckCollector(QueueCollector[CheckWorkItem]):
                 ready.append(c)
                 continue
 
-            required_delay = calculate_backoff_delay(c.retry_count, *self._backoff_delays(c.probe_name))
+            required_delay = retry_delay_seconds(c.retry_count, c.error_streak, *self._backoff_delays(c.probe_name))
             if c.update_time is None:
                 ready.append(c)
                 continue
