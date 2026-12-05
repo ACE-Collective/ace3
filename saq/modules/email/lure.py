@@ -3,10 +3,12 @@
 import logging
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Iterator, Optional, Type, override
 from urllib.parse import parse_qsl, urlparse
 
+import tldextract
 from bs4 import NavigableString, Tag
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from urlfinderlib.url import URL
@@ -19,7 +21,7 @@ from saq.email import get_email_domain, normalize_email_address
 from saq.modules import AnalysisModule
 from saq.modules.config import AnalysisModuleConfig
 from saq.modules.email.rfc822 import EmailAnalysis
-from saq.modules.file_analysis.html_js_extraction import parse_document
+from saq.modules.file_analysis.html_js_extraction import get_script_source, parse_document
 from saq.modules.file_analysis.pdf import PDFLinkTextAnalysis
 from saq.modules.file_analysis.qrcode import QRCodeAnalysis
 from saq.modules.phishkit import PhishkitAnalysis
@@ -32,6 +34,10 @@ KEY_PRIMARY = "primary"
 KEY_CANDIDATES = "candidates"
 KEY_HAS_INNER_EMAIL = "has_inner_email"
 KEY_SUBJECT = "subject"
+# why there is no primary: NO_HTTP_URLS or BELOW_MIN_PRIMARY_SCORE, None when there is one
+KEY_NO_LURE_REASON = "no_lure_reason"
+NO_HTTP_URLS = "no_http_urls"
+BELOW_MIN_PRIMARY_SCORE = "below_min_primary_score"
 
 SOURCE_BODY = "body"
 SOURCE_QR = "qr"
@@ -46,7 +52,15 @@ MAX_BODY_BYTES = 5 * 1024 * 1024
 ANCHOR_TEXT_MAX_LEN = 100
 
 STATIC_EXTENSIONS = (".png", ".gif", ".jpg", ".jpeg", ".bmp", ".svg", ".ico", ".webp", ".tiff",
-                     ".css", ".woff", ".woff2", ".ttf", ".eot")
+                     ".css", ".woff", ".woff2", ".ttf", ".eot", ".js", ".mjs", ".map")
+# an attachment with one of these names is parsed for its forms and the scripts and stylesheets it loads
+HTML_EXTENSIONS = (".htm", ".html", ".shtml", ".xhtml")
+# a link whose utm_source or utm_medium contains this is a signature's, as mail signature tools tag them
+SIGNATURE_UTM_KEYS = ("utm_source", "utm_medium")
+SIGNATURE_UTM_VALUE = "signature"
+# a domain written in link text, as a bare name or a URL's host; not the domain of an email address
+TEXT_DOMAIN_PATTERN = re.compile(
+    r"(?<![\w@.-])(?:https?://)?((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62})(?![\w@-])", re.I)
 BUTTON_STYLE_PATTERN = re.compile(r"(background(-color)?\s*:|padding\s*:|border-radius\s*:)", re.I)
 
 DEFAULT_CALL_TO_ACTION_KEYWORDS = [
@@ -103,6 +117,9 @@ class LureURLWeights(BaseModel):
     button: int = 15
     call_to_action: int = 20
     only_domain: int = 10
+    outlier_domain: int = 10
+    text_names_other_domain: int = 15
+    form_action: int = 20
     only_link: int = 10
     unwrapped: int = 5
     detection: int = 30
@@ -145,6 +162,10 @@ class LureURLSettings(BaseModel):
     sentence_end_words: int = Field(
         default=8, ge=1, description="A line of at least this many words that ends in . ? ! or : is a sentence too.")
     crawl_primary: bool = Field(default=True, description="Add the crawl directive to the primary lure URL.")
+    crawl_runner_up_within: Optional[int] = Field(
+        default=None, ge=0,
+        description="With crawl_primary, also crawl the best candidate on a domain other than the primary's when it "
+                    "scores at most this many points below it. Blank or absent is off.")
     min_primary_score: int = Field(default=1, description="A candidate needs at least this score to be called the primary lure URL.")
     weights: LureURLWeights = Field(default_factory=LureURLWeights)
 
@@ -205,6 +226,10 @@ class Candidate:
     # the PDF whose link annotation this is, and how many distinct links that PDF has
     pdf_name: Optional[str] = None
     pdf_link_count: int = 0
+    # a script or stylesheet an HTML attachment loads
+    resource: bool = False
+    # the HTML attachment whose form posts to this URL
+    form_in: Optional[str] = None
     score: int = 0
     reasons: list[str] = field(default_factory=list)
     # per reason, the values in it the alert page shows in bold (link text, attachment, carried URLs)
@@ -240,6 +265,7 @@ class LureURLAnalysis(Analysis):
             KEY_CANDIDATES: [],
             KEY_HAS_INNER_EMAIL: False,
             KEY_SUBJECT: None,
+            KEY_NO_LURE_REASON: None,
         }
 
     @override
@@ -273,6 +299,8 @@ class LureURLAnalysis(Analysis):
 
     def generate_summary(self) -> Optional[str]:
         if not self.primary:
+            if self.details and self.details.get(KEY_NO_LURE_REASON) == NO_HTTP_URLS:
+                return f"{self.display_name}: no link in this email"
             return f"{self.display_name}: no lure URL identified"
 
         return f"{self.display_name}: {self.primary['url']} ({'; '.join(self.primary['reasons'])})"
@@ -298,6 +326,29 @@ def is_link(candidate: "Candidate") -> bool:
     """Whether the recipient can follow this URL from the email, as opposed to an image or resource."""
     return bool(candidate.anchor or candidate.pdf_link or SOURCE_QR in candidate.sources
                 or (SOURCE_BODY in candidate.sources and not candidate.in_parsed_body))
+
+
+def is_signature_url(url: str) -> bool:
+    """Whether url is tagged as a signature's link (utm_source=signature), which marks a signature block that has
+    no sign-off line above it."""
+    try:
+        query = urlparse(url).query
+    except ValueError:
+        # not a URL urlparse can split, so it carries no tag
+        return False
+    return any(key.lower() in SIGNATURE_UTM_KEYS and SIGNATURE_UTM_VALUE in value.lower()
+               for key, value in parse_qsl(query))
+
+
+def text_domains(text: str) -> list[str]:
+    """Returns the registered domains written in text ("Details at Example.org", a URL), in order. A word with a
+    dot whose last label is no public suffix ("Statement.pdf") is not one."""
+    domains = []
+    for match in TEXT_DOMAIN_PATTERN.finditer(text):
+        domain = tldextract.extract(match.group(1)).top_domain_under_public_suffix.lower()
+        if domain and domain not in domains:
+            domains.append(domain)
+    return domains
 
 
 def _is_button(tag) -> bool:
@@ -523,7 +574,8 @@ def parse_html_body(html: str, settings: "LureURLSettings") -> ParsedBody:
             image = node.find("img")
             if image is not None:
                 text = f"[image{': ' + image.get('alt') if image.get('alt') else ''}]"
-        anchor = Anchor(text=text[:ANCHOR_TEXT_MAX_LEN], button=_is_button(node), position=position)
+        anchor = Anchor(text=text[:ANCHOR_TEXT_MAX_LEN], button=_is_button(node), position=position,
+                        signature=is_signature_url(href.strip()))
         position += 1
         line_anchors.append(anchor)
         for key in {href.strip(), normalize_url(href.strip())}:
@@ -531,7 +583,7 @@ def parse_html_body(html: str, settings: "LureURLSettings") -> ParsedBody:
 
     end_line()
     for anchor, (signature, quoted) in anchor_flags:
-        anchor.signature, anchor.quoted = signature, quoted
+        anchor.signature, anchor.quoted = anchor.signature or signature, quoted
     body.newest_text = regions.newest_text
     return body
 
@@ -551,12 +603,24 @@ def parse_text_body(text: str, settings: "LureURLSettings") -> ParsedBody:
         # is a plain text body's link text
         flags = [False, True] if line.lstrip().startswith(">") else regions.line(line, len(urls) < len(tokens))
         for url in urls:
+            # its own list, so that deciding the line's sign-off later cannot take its signature flag away
+            url_line_flags = [True, flags[1]] if is_signature_url(url) else flags
             for key in {url, normalize_url(url)}:
-                url_flags.setdefault(key, flags)
+                url_flags.setdefault(key, url_line_flags)
 
     body.text_urls = {key: (signature, quoted) for key, (signature, quoted) in url_flags.items()}
     body.newest_text = regions.newest_text
     return body
+
+
+def parse_html_attachment(html: str) -> tuple[list[str], list[str]]:
+    """Returns the URLs an HTML attachment's forms post to, and the URLs of the scripts and stylesheets it loads."""
+    soup = parse_document(html)
+    forms = [form.get("action") for form in soup.find_all("form")]
+    resources = [get_script_source(script) for script in soup.find_all("script")]
+    resources += [link.get("href") for link in soup.find_all("link")]
+    return ([url.strip() for url in forms if url and url.strip()],
+            [url.strip() for url in resources if url and url.strip()])
 
 
 def find_phrase(phrases: list[str], text: str) -> Optional[re.Match]:
@@ -583,16 +647,16 @@ def phrase_around(text: str, start: int, end: int, width: int = 50) -> str:
     return text[left:right].strip()
 
 
-def _read_body(observable: Observable, root_uuid: Optional[str]) -> Optional[str]:
+def _read_body(observable: Observable, root_uuid: Optional[str], what: str = "email body") -> Optional[str]:
     path = observable.full_path
     try:
         if os.path.getsize(path) > MAX_BODY_BYTES:
-            logging.info(f"email body {path} is too large to parse for lure links")
+            logging.info(f"{what} {path} is too large to parse for lure links")
             return None
         with open(path, "rb") as fp:
             return fp.read().decode("utf-8", errors="ignore")
     except OSError:
-        logging.exception(f"unable to read email body {path} in {root_uuid} for lure links",
+        logging.exception(f"unable to read {what} {path} in {root_uuid} for lure links",
                           extra={"root_uuid": root_uuid, "observable_uuid": observable.uuid, "path": path})
         return None
 
@@ -661,12 +725,18 @@ class CandidateCollector:
         self.pdf_links: dict[str, tuple[Anchor, str, int]] = {}
         # the text of the newest message of the email, from its body parts
         self.body_text = ""
+        # the URLs HTML attachments post their forms to, each with the attachment's name, and the scripts and
+        # stylesheets they load
+        self.form_actions: dict[str, str] = {}
+        self.resources: dict[str, bool] = {}
 
     def collect(self, email_analysis: EmailAnalysis) -> list[Candidate]:
         anchors: dict[str, Anchor] = {}
         text_urls: dict[str, tuple[bool, bool]] = {}
         newest_text = []
         parsed_body = False
+        # the HTML body parts that have http links, which some extracted URL should match
+        linked_parts = []
         parts = [o for o in email_analysis.observables
                  if o.type == F_FILE and not any(o.has_yara_meta("type", t) for t in NON_PART_YARA_TYPES)]
 
@@ -693,6 +763,8 @@ class CandidateCollector:
                     if body.newest_text:
                         newest_text.append(body.newest_text)
                     parsed_body = parsed_body or is_html
+                    if is_html and any(is_http_url(key) for key in body.anchors):
+                        linked_parts.append(part)
                 self._walk(part, SOURCE_BODY, None, None, False)
             else:
                 self._walk(part, SOURCE_ATTACHMENT, part.file_name, None, False)
@@ -709,10 +781,22 @@ class CandidateCollector:
                     candidate.signature, candidate.quoted = candidate.anchor.signature, candidate.anchor.quoted
                 else:
                     candidate.signature, candidate.quoted = _lookup(text_urls, keys) or (False, False)
+                # a wrapped link's utm tag is encoded inside the wrapper's query, so the body saw only the wrapper
+                candidate.signature = candidate.signature or is_signature_url(candidate.observable.value)
             if candidate.anchor is None and candidate.pdf_link:
                 pdf_link = _lookup(self.pdf_links, keys)
                 if pdf_link:
                     candidate.anchor, candidate.pdf_name, candidate.pdf_link_count = pdf_link
+            candidate.form_in = _lookup(self.form_actions, keys)
+            candidate.resource = bool(_lookup(self.resources, keys))
+
+        if linked_parts and not any(c.anchor and not c.anchor.pdf and is_http_url(c.observable.value) for c in result):
+            # every URL then scores as "not a clickable link", and the lure is likely not among the candidates
+            for part in linked_parts:
+                logging.warning(
+                    f"the links in email body {part.full_path} in {self.root_uuid} match none of the URLs extracted "
+                    f"from the email", extra={"root_uuid": self.root_uuid, "observable_uuid": part.uuid,
+                                              "path": part.full_path})
 
         return fold_carried_urls(result)
 
@@ -744,6 +828,25 @@ class CandidateCollector:
             for key in {url, normalize_url(url)}:
                 self.pdf_links.setdefault(key, (anchor, pdf.file_name, count))
 
+    def _record_html_attachment(self, attachment: Observable):
+        content = _read_body(attachment, self.root_uuid, "HTML attachment")
+        if content is None:
+            return
+        try:
+            forms, resources = parse_html_attachment(content)
+        except Exception:
+            # its URLs are still scored, only without what the markup says about them
+            logging.exception(f"unable to parse HTML attachment {attachment.full_path} in {self.root_uuid} for lure "
+                              f"links", extra={"root_uuid": self.root_uuid, "observable_uuid": attachment.uuid,
+                                               "path": attachment.full_path})
+            return
+        for url in forms:
+            for key in {url, normalize_url(url)}:
+                self.form_actions.setdefault(key, attachment.file_name)
+        for url in resources:
+            for key in {url, normalize_url(url)}:
+                self.resources[key] = True
+
     def _walk(self, observable: Observable, source: str, attachment: Optional[str], wrapped_by: Optional[str],
               pdf_link: bool):
         # recorded on every visit: urlfinderlib also extracts the URL inside a wrapper directly,
@@ -767,6 +870,9 @@ class CandidateCollector:
 
         if observable.type != F_FILE:
             return
+
+        if source == SOURCE_ATTACHMENT and observable.file_name.lower().endswith(HTML_EXTENSIONS):
+            self._record_html_attachment(observable)
 
         link_annotations = observable.has_yara_meta("type", PDF_LINK_ANNOTATIONS_YARA_TYPE)
         for analysis in observable.all_analysis:
@@ -810,6 +916,9 @@ def score_candidates(candidates: list[Candidate], sender_domains: set[str], sett
     linked_domains = {registrable_domain(c.observable.value) for c in candidates if is_link(c)}
     linked_domains.discard("")
     external_domains = linked_domains - sender_domains
+    link_domain_counts = Counter(domain for domain in (registrable_domain(c.observable.value) for c in candidates
+                                                       if is_link(c)) if domain)
+    link_count = sum(link_domain_counts.values())
     reference = find_phrase(settings.attachment_reference_keywords, body_text)
     attachment_phrase = phrase_around(body_text, reference.start(), reference.end()) if reference else None
 
@@ -854,6 +963,8 @@ def score_candidates(candidates: list[Candidate], sender_domains: set[str], sett
             signal(weights.clickable, "clickable link in a PDF")
         elif candidate.in_parsed_body and SOURCE_QR not in candidate.sources:
             signal(weights.not_a_link, "not a clickable link in the body")
+        if candidate.form_in:
+            signal(weights.form_action, f"a form in {candidate.form_in} posts to it", candidate.form_in)
 
         if candidate.pdf_name and candidate.pdf_link_count == 1:
             signal(weights.only_link, f"the only link in {candidate.pdf_name}", candidate.pdf_name)
@@ -871,8 +982,22 @@ def score_candidates(candidates: list[Candidate], sender_domains: set[str], sett
             signal(weights.detection, "has detection points")
         if domain and external_domains == {domain}:
             signal(weights.only_domain, "the only linked external domain")
+        # a brand impersonation can carry the brand's own links, as buttons with call-to-action text like the lure's;
+        # the lure is then the odd link out
+        if is_link(candidate) and domain and link_domain_counts[domain] == 1:
+            majority = max(((d, n) for d, n in link_domain_counts.items() if d != domain), key=lambda e: e[1],
+                           default=None)
+            if majority and majority[1] >= 2 and 2 * majority[1] > link_count - 1:
+                signal(weights.outlier_domain,
+                       f"the only link to its domain; most other links go to {majority[0]}", majority[0])
+        if anchor_text:
+            own_domains = {domain, *(registrable_domain(url) for url in candidate.carries)}
+            named = text_domains(anchor_text)
+            if named and not own_domains.intersection(named):
+                signal(weights.text_names_other_domain, f"link text names {named[0]}, not the link's own domain",
+                       named[0])
 
-        if parsed.path.lower().endswith(STATIC_EXTENSIONS):
+        if parsed.path.lower().endswith(STATIC_EXTENSIONS) or candidate.resource:
             signal(weights.static, "points at an image or static resource")
         keyword = _matching_keyword(settings.noise_keywords, url, anchor_text)
         if keyword:
@@ -923,6 +1048,23 @@ def sender_domains(email_analysis: EmailAnalysis) -> set[str]:
     return domains
 
 
+def crawled_runner_up(ranked: list[Candidate], settings: LureURLSettings) -> Optional[Candidate]:
+    """Returns the best candidate on a domain other than the primary's (ranked[0]), when crawl_runner_up_within
+    is set and it scores within that many points of the primary. Another link on the primary's domain is passed
+    over: an impersonation's brand links rank together, and crawling a second of them shows nothing new."""
+    if settings.crawl_runner_up_within is None:
+        return None
+    primary = ranked[0]
+    primary_domain = registrable_domain(primary.observable.value)
+    for candidate in ranked[1:]:
+        if registrable_domain(candidate.observable.value) != primary_domain:
+            if (candidate.score >= settings.min_primary_score
+                    and primary.score - candidate.score <= settings.crawl_runner_up_within):
+                return candidate
+            return None
+    return None
+
+
 class LureURLAnalyzer(AnalysisModule):
     config: LureURLConfig
 
@@ -969,14 +1111,14 @@ class LureURLAnalyzer(AnalysisModule):
         settings = self.settings
         collector = CandidateCollector(root.uuid, settings)
         candidates = [c for c in collector.collect(email_analysis) if is_http_url(c.observable.value)]
-        if not candidates:
-            logging.debug(f"no lure url candidates in {_file}")
-            return AnalysisExecutionResult.INCOMPLETE
+        ranked = []
+        primary = None
+        if candidates:
+            score_candidates(candidates, sender_domains(email_analysis), settings, collector.body_text)
+            ranked = sorted(candidates, key=lambda c: c.rank_key)
+            primary = ranked[0] if ranked[0].score >= settings.min_primary_score else None
 
-        score_candidates(candidates, sender_domains(email_analysis), settings, collector.body_text)
-        ranked = sorted(candidates, key=lambda c: c.rank_key)
-        primary = ranked[0] if ranked[0].score >= settings.min_primary_score else None
-
+        # stored even with no candidates, so that an email with no link is told apart from one this never ran on
         analysis = _file.get_and_load_analysis(LureURLAnalysis) or self.create_analysis(_file)
         # kept re-runnable: AnalysisModule.accepts() skips an observable whose analysis is completed
         analysis.completed = False
@@ -987,12 +1129,21 @@ class LureURLAnalyzer(AnalysisModule):
             KEY_HAS_INNER_EMAIL: collector.has_inner_email,
             # stored so the alert page need not load the email's analysis for it
             KEY_SUBJECT: email_analysis.decoded_subject or email_analysis.subject,
+            KEY_NO_LURE_REASON: None if primary else BELOW_MIN_PRIMARY_SCORE if ranked else NO_HTTP_URLS,
         }
         analysis.summary = analysis.generate_summary()
 
         if primary:
             if settings.crawl_primary:
                 primary.observable.add_directive(DIRECTIVE_CRAWL)
+                runner_up = crawled_runner_up(ranked, settings)
+                if runner_up and not runner_up.observable.has_directive(DIRECTIVE_CRAWL):
+                    runner_up.observable.add_directive(DIRECTIVE_CRAWL)
+                    logging.info(
+                        f"crawling runner-up {runner_up.observable.value} for {_file} in {root} (score "
+                        f"{runner_up.score}, primary {primary.score})",
+                        extra={"root_uuid": root.uuid, "observable_uuid": runner_up.observable.uuid,
+                               "url": runner_up.observable.value, "lure_score": runner_up.score})
             if primary.observable.uuid != previous:
                 logging.info(
                     f"lure url for {_file} in {root} is {primary.observable.value} (score {primary.score})",

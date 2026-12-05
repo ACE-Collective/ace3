@@ -96,6 +96,10 @@ sentence_end_words: 8
 # add the crawl directive to the primary lure URL so phishkit records its landing page
 crawl_primary: true
 
+# with crawl_primary, also crawl the best candidate on a domain other than the primary's when it
+# scores at most this many points below the primary. Blank is off
+crawl_runner_up_within:
+
 # a candidate needs at least this score to be called the primary lure URL
 min_primary_score: 1
 
@@ -116,6 +120,13 @@ weights:
   call_to_action: 20
   # the only linked domain that is not the sender's
   only_domain: 10
+  # the only link to its domain, while most of the other links share one other domain (a brand
+  # impersonation that carries the brand's own links)
+  outlier_domain: 10
+  # the link text names a domain ("Details at example.org", a URL) other than the link's own
+  text_names_other_domain: 15
+  # a form in an HTML attachment posts to the URL
+  form_action: 20
   # the only link in its PDF
   only_link: 10
   # unwrapped from a protected URL (safelinks, urldefense, ...)
@@ -132,7 +143,8 @@ weights:
   sender_domain: -20
   # the URL or link text contains a noise_keywords entry
   noise: -30
-  # the path ends in an image, font or stylesheet extension
+  # the path ends in an image, font, stylesheet or script extension, or an HTML attachment loads it
+  # as a script or stylesheet
   static: -40
   # the host is in benign_domains
   benign: -50
