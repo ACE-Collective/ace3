@@ -30,7 +30,7 @@ class ProbeOutcomeKind(Enum):
     FOUND_EVENTS = "FOUND_EVENTS"           # terminal: events to persist
     NOT_FOUND = "NOT_FOUND"                 # terminal: target does not exist
     PENDING = "PENDING"                     # vendor returned nothing yet — keep polling
-    TRANSIENT_ERROR = "TRANSIENT_ERROR"     # retry per backoff, count toward retry_count
+    TRANSIENT_ERROR = "TRANSIENT_ERROR"     # retry on the error schedule; not an answer, so not in retry_count
     PERMANENT_ERROR = "PERMANENT_ERROR"     # terminal: record result=ERROR immediately, no retries
     RATE_LIMITED = "RATE_LIMITED"           # vendor refused the call for its rate limit: not an attempt
 
@@ -130,6 +130,7 @@ class CheckWorkItem(BaseModel):
     observable_value: str
     alert_uuid: str
     retry_count: int
+    error_streak: int = 0
     max_retries: int
     deadline: datetime
     context: Optional[dict] = None

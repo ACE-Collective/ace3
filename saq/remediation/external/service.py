@@ -29,7 +29,8 @@ class ExternalRemediationCheckServiceConfig(ServiceConfig):
     )
     initial_retry_delay_seconds: int = Field(
         default=60,
-        description="Initial per-row backoff between PENDING / transient-error attempts.",
+        description="Fallback initial per-row backoff, for a probe that gives no delays of its "
+                    "own; a probe's initial_delay_seconds normally governs its rows.",
     )
     max_retry_delay_seconds: int = Field(
         default=3600,

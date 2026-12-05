@@ -587,7 +587,9 @@ class ExternalRemediationProbeConfig(BaseModel):
     thread_count: int = Field(default=2, description="Number of worker threads for this probe.")
     initial_delay_seconds: int = Field(
         default=60,
-        description="Initial per-row backoff between PENDING / transient-error attempts.",
+        description="Per-row backoff: a row is polled again this long after its first answered "
+                    "attempt, doubling with each answer after that. A transient error is retried "
+                    "after this long, doubling with each further error in a row.",
     )
     max_delay_seconds: int = Field(
         default=3600,
@@ -595,7 +597,8 @@ class ExternalRemediationProbeConfig(BaseModel):
     )
     max_retries: int = Field(
         default=24,
-        description="Maximum probe attempts before a transient_error becomes terminal.",
+        description="Answered attempts after which a still-pending row ends EXPIRED, and transient "
+                    "errors in a row after which it ends ERROR.",
     )
     deadline_seconds: int = Field(
         default=604800,
