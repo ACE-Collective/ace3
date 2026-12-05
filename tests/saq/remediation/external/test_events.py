@@ -123,12 +123,10 @@ def test_summarize_alert_checks_projects_each_probes_own_schedule(make_check):
     assert by_probe["fast"].next_attempt_at == updated + timedelta(seconds=15)
 
 
-@pytest.mark.integration
-def test_configured_backoff_delays_reads_the_probe_then_the_service(monkeypatch):
-    probe = ExternalRemediationProbeConfig(name="vendor", observable_type="email_delivery",
-                                           python_module="m", python_class="C",
-                                           initial_delay_seconds=15, max_delay_seconds=7200)
-    configs = {"vendor": probe}
+@pytest.fixture
+def probe_configs(monkeypatch):
+    """The probe configs get_external_remediation_probe_config resolves, by name."""
+    configs: dict[str, ExternalRemediationProbeConfig] = {}
 
     def lookup(self, name):
         if name not in configs:
@@ -137,9 +135,34 @@ def test_configured_backoff_delays_reads_the_probe_then_the_service(monkeypatch)
 
     # pydantic refuses an attribute set on the instance
     monkeypatch.setattr(type(get_config()), "get_external_remediation_probe_config", lookup)
+    return configs
+
+
+def _probe_config(name: str, initial_delay_seconds: int, max_delay_seconds: int) -> ExternalRemediationProbeConfig:
+    return ExternalRemediationProbeConfig(name=name, observable_type="email_delivery",
+                                          python_module="m", python_class="C",
+                                          initial_delay_seconds=initial_delay_seconds,
+                                          max_delay_seconds=max_delay_seconds)
+
+
+@pytest.mark.integration
+def test_summarize_alert_checks_defaults_to_each_probes_configured_delays(make_check, probe_configs):
+    """The alert page passes no delays, so the footer's next attempt comes from the probe's config."""
+    probe_configs["vendor"] = _probe_config("vendor", 15, 7200)
+    updated = datetime(2026, 12, 4, 23, 44, 11, tzinfo=timezone.utc)
+    pending = make_check(probe_name="vendor", retry_count=3, update_time=updated)
+
+    footer = summarize_alert_checks([pending])
+
+    assert footer.entries[0].next_attempt_at == updated + timedelta(seconds=15 * 2 ** 3)
+
+
+@pytest.mark.integration
+def test_configured_backoff_delays_reads_the_probe_then_the_service(probe_configs):
+    probe_configs["vendor"] = _probe_config("vendor", 15, 7200)
     service = get_service_config(SERVICE_EXTERNAL_REMEDIATION_CHECK)
 
     assert configured_backoff_delays("vendor") == (15, 7200)
-    # a probe no longer configured falls back to the delays the collector uses for it
+    # a probe that is no longer configured gets the service's delays
     assert configured_backoff_delays("gone") == (service.initial_retry_delay_seconds,
                                                  service.max_retry_delay_seconds)

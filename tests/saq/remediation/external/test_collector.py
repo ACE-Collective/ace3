@@ -12,7 +12,7 @@ from saq.remediation.external.collector import (
 )
 from saq.remediation.external.types import CheckResult, CheckStatus, ProbeOutcome
 from saq.remediation.external.worker import ExternalRemediationCheckWorker
-from tests.saq.remediation.external.conftest import FakeProbe
+from tests.saq.remediation.external.conftest import FakeProbe, FakeProbeConfig
 
 
 class CollectingListener:
@@ -250,6 +250,15 @@ def test_retry_delay_follows_answers_and_errors_apart(retry_count, error_streak,
     assert retry_delay_seconds(retry_count, error_streak, 15, 7200) == expected
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("retry_count, error_streak, expected", [
+    (3, 6, 15),      # once the probe answers again, an error is retried at the initial delay
+    (3, 0, 120),     # and an answered row keeps its own backoff
+])
+def test_retry_delay_after_the_probe_answers_again(retry_count, error_streak, expected):
+    assert retry_delay_seconds(retry_count, error_streak, 15, 7200, probe_answered_since=True) == expected
+
+
 @pytest.mark.integration
 def test_collect_retries_an_errored_row_at_the_error_delay(make_check, collector_with_listener):
     collector, _ = collector_with_listener
@@ -266,5 +275,48 @@ def test_collect_backs_off_errors_in_a_row(make_check, collector_with_listener):
     # the third error in a row waits 60 * 2^2 = 240s
     make_check(retry_count=0, error_streak=3,
                update_time=datetime.now(timezone.utc) - timedelta(seconds=90))
+
+    assert collector.collect_work_items() == []
+
+
+class AnsweredListener(CollectingListener):
+    """A probe's worker as the collector sees it: its delays and when its vendor last answered."""
+    def __init__(self, last_answer_at):
+        super().__init__()
+        self._last_answer_at = last_answer_at
+
+    def get_backoff_delays(self):
+        return (60, 3600)
+
+    def last_answer_at(self):
+        return self._last_answer_at
+
+
+@pytest.mark.integration
+def test_collect_retries_errored_rows_once_their_probe_answers_again(make_check):
+    """A row that failed through an outage is not left waiting out its error backoff (up to the
+    cap) once the vendor answers any row: it is due at the initial delay after its last error."""
+    collector = ExternalRemediationCheckCollector(lock_timeout_seconds=300)
+    worker = ExternalRemediationCheckWorker(FakeProbe(
+        config=FakeProbeConfig(initial_delay_seconds=60, max_delay_seconds=3600),
+        outcome_factory=lambda t: ProbeOutcome(pending=True)))
+    collector.register_listener("fake_probe", worker)
+    # the sixth error in a row waits 60 * 2^5 = 1920s
+    errored = make_check(error_streak=6, update_time=datetime.now(timezone.utc) - timedelta(seconds=90))
+    assert collector.collect_work_items() == []
+
+    answered = make_check(status=CheckStatus.IN_PROGRESS.value, lock="collector-lock",
+                          lock_time=datetime.now(timezone.utc))
+    worker.process(build_work_item(answered))
+
+    assert [w.id for w in collector.collect_work_items()] == [errored.id]
+
+
+@pytest.mark.integration
+def test_collect_ignores_an_answer_older_than_the_rows_last_error(make_check):
+    collector = ExternalRemediationCheckCollector(lock_timeout_seconds=300)
+    last_error = datetime.now(timezone.utc) - timedelta(seconds=90)
+    collector.register_listener("fake_probe", AnsweredListener(last_error - timedelta(seconds=1)))
+    make_check(error_streak=6, update_time=last_error)
 
     assert collector.collect_work_items() == []

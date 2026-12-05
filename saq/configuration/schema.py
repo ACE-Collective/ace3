@@ -589,7 +589,8 @@ class ExternalRemediationProbeConfig(BaseModel):
         default=60,
         description="Per-row backoff: a row is polled again this long after its first answered "
                     "attempt, doubling with each answer after that. A transient error is retried "
-                    "after this long, doubling with each further error in a row.",
+                    "after this long, doubling with each further error in a row until the probe "
+                    "answers any row again.",
     )
     max_delay_seconds: int = Field(
         default=3600,

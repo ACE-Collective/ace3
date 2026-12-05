@@ -107,18 +107,21 @@ def test_worker_pending_exhausts_retries_and_terminates(make_check):
 
 
 @pytest.mark.integration
-def test_worker_transient_error_counts_an_error_not_an_attempt(make_check):
+def test_worker_transient_error_counts_an_error_not_an_attempt(make_check, caplog):
     """A failed call is not an answer: it leaves the answered attempts, and with them the row's
     place on its backoff, where they were."""
     probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(transient_error="boom"))
     worker = ExternalRemediationCheckWorker(probe)
 
     check = make_check(retry_count=3, max_retries=40, **COLLECTED)
-    worker.process(_work_item_from(check, max_retries=40))
+    with caplog.at_level(logging.WARNING):
+        worker.process(_work_item_from(check, max_retries=40))
     db = get_db()
     db.refresh(check)
     assert (check.status, check.last_error) == (CheckStatus.NEW.value, "boom")
     assert (check.retry_count, check.error_streak) == (3, 1)
+    [record] = [r for r in caplog.records if "errors in a row" in r.getMessage()]
+    assert "(1/40 errors in a row)" in record.getMessage()
 
 
 @pytest.mark.integration
@@ -140,13 +143,43 @@ def test_worker_transient_errors_terminate_after_max_retries_in_a_row(make_check
 
     # the 2nd error in a row of a row allowed 2 ends it, however many answers it had
     check = make_check(retry_count=5, error_streak=1, max_retries=2, **COLLECTED)
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         worker.process(_work_item_from(check, max_retries=2))
     db = get_db()
     db.refresh(check)
     assert (check.status, check.result) == (CheckStatus.COMPLETED.value, CheckResult.ERROR.value)
     assert (check.retry_count, check.error_streak) == (5, 2)
-    assert any("2 in a row" in r.getMessage() for r in caplog.records)
+    assert check.result_message == "2 transient errors in a row"
+    # the attempt says how many errors came before it, and the last one says the check is over
+    assert any(r.getMessage().startswith("STARTED") and "1 error(s) in a row" in r.getMessage()
+               for r in caplog.records)
+    [record] = [r for r in caplog.records if "errors in a row" in r.getMessage()]
+    assert "(2/2 errors in a row, giving up: the check ends ERROR)" in record.getMessage()
+    assert (record.check_id, record.alert_uuid, record.error_streak) == (check.id, check.alert_uuid, 2)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("outcome, answered", [
+    (ProbeOutcome(pending=True), True),
+    (ProbeOutcome(not_found=True), True),
+    (ProbeOutcome(found_events=[{"source": "fake", "event_type": "auto_remediated",
+                                 "timestamp": "2026-05-13T12:00:00Z", "description": "Auto-Remediated",
+                                 "target": "alice@example.com"}]), True),
+    (ProbeOutcome(transient_error="boom"), False),
+    (ProbeOutcome(permanent_error="bad request"), False),
+])
+def test_worker_records_when_its_probe_last_answered(make_check, outcome, answered):
+    worker = ExternalRemediationCheckWorker(FakeProbe(outcome_factory=lambda t: outcome))
+    check = make_check(max_retries=40, **COLLECTED)
+
+    before = datetime.now(timezone.utc)
+    worker.process(_work_item_from(check, max_retries=40))
+
+    last_answer_at = worker.last_answer_at()
+    if answered:
+        assert last_answer_at is not None and last_answer_at >= before
+    else:
+        assert last_answer_at is None
 
 
 @pytest.mark.integration
