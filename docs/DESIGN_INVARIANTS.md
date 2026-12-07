@@ -154,6 +154,15 @@ is written there, change the tag to point at it.
 - **Every `data.json` key is optional on read, and a new field defaults when it is absent.**
   Old alerts, and roots transferred from nodes on other versions, go through the same code. See
   `saq/analysis/serialize/root_serializer.py::RootAnalysisSerializer.deserialize`. [docs/ENGINE.md §15]
+- **Loading a root never drops an observable whose stored value its type now rejects.** It is
+  kept as a `DefaultObservable` with its stored type and value, marked `invalid`, and never
+  analyzed, so a stricter type rule stops new values without changing alerts analyzed under the
+  old one. `invalid` is not serialized: each load works it out again, and saving writes back what
+  was loaded. Code that parses observable values without going through `accepts()` can still see
+  such a value. See
+  `saq/analysis/serialize/observable_registry_serializer.py::ObservableRegistrySerializer.deserialize`,
+  `saq/analysis/observable.py::Observable.invalid`, `saq/modules/base_module.py::AnalysisModule.accepts`
+  and `saq/engine/executor.py::AnalysisExecutor._process_observable_exclusions`. [docs/ENGINE.md §15]
 - **`details`, `state` and extensions go through `_JSONEncoder` and come back as plain JSON.**
   Datetimes come back as strings, bytes are decoded lossily, and an unknown type raises at
   save. See `saq/json_encoding.py::_JSONEncoder.default`. [#999]
