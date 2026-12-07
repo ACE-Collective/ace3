@@ -1,5 +1,3 @@
-import logging
-
 import pytest
 
 from saq.analysis.detection_point import DetectionPoint
@@ -88,11 +86,3 @@ def test_registering_again_is_harmless(builtin_registry):
     assert first is INTEGRATION_SIGNATURE and again is INTEGRATION_SIGNATURE
     assert [s.uuid for s in BUILTIN_SIGNATURES.values()].count("5b0c8e43-6f0a-4c43-9a43-0f1e2d3c4b5a") == 1
 
-
-@pytest.mark.unit
-def test_registration_is_logged(builtin_registry, caplog):
-    with caplog.at_level(logging.INFO):
-        register_builtin_signature(INTEGRATION_SIGNATURE)
-
-    assert [(r.levelno, r.signature_name, r.signature_uuid) for r in caplog.records if hasattr(r, "signature_uuid")] == \
-        [(logging.INFO, "example_native_detection", "5b0c8e43-6f0a-4c43-9a43-0f1e2d3c4b5a")]

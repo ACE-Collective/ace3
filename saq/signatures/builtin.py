@@ -13,7 +13,6 @@ and so that an integration's python_module can register through it on import
 (tests/saq/test_imports.py).
 """
 
-import logging
 import os
 import uuid
 from dataclasses import dataclass
@@ -147,7 +146,7 @@ def register_builtin_signature(signature: BuiltinSignature) -> BuiltinSignature:
         raise ValueError(f"built-in signature {signature.name!r} has the uuid {signature.uuid!r}, "
                          f"which is not in lowercase form ({canonical})")
 
+    # no INFO record: integrations register on import, before initialize_logging(), when the root
+    # logger is still at WARNING and an INFO record is never created. `ace signatures list` shows them.
     BUILTIN_SIGNATURES[signature.uuid] = signature
-    logging.info("registered built-in signature %s (%s)", signature.name, signature.uuid,
-                 extra={"signature_name": signature.name, "signature_uuid": signature.uuid})
     return signature
