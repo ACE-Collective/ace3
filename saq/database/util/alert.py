@@ -18,7 +18,7 @@ from saq.constants import (
     DISPOSITION_REVIEW_INCORRECT,
     REVIEW_COMMENT_PREFIX,
 )
-from saq.database.model import Alert, AlertQueueChange, new_alert_version, normalize_comment
+from saq.database.model import Alert, AlertQueueChange, Comment, new_alert_version, normalize_comment
 from saq.configuration.config import get_config
 from saq.database.pool import get_db, get_db_connection
 from saq.disposition import is_frozen_disposition
@@ -378,6 +378,23 @@ def touch_alerts(alert_uuids: list[str], cursor=None) -> None:
         return
 
     get_db().execute(Alert.__table__.update().where(Alert.uuid.in_(alert_uuids)).values(version=version))
+
+def add_alert_comment(alert_uuids: list[str], user_id: int, comment: str) -> None:
+    """Adds the comment to every alert, as the user, in one commit on the get_db() session.
+
+    A comment changes the alert without going through Alert.sync(), so the version is rotated here,
+    and the alerts are queued for indexing only after the commit, so the indexer reads the comment."""
+    if not alert_uuids:
+        return
+
+    for alert_uuid in alert_uuids:
+        get_db().add(Comment(user_id=user_id, uuid=alert_uuid, comment=comment))
+
+    touch_alerts(alert_uuids)
+    get_db().commit()
+
+    for alert_uuid in alert_uuids:
+        submit_index_task(alert_uuid)
 
 def node_scope_locations() -> list[str] | None:
     """The alert locations (nodes) this deployment lets analysts see, or None for no scoping.
