@@ -417,7 +417,8 @@ class TimelineConfig(BaseModel):
 # module:attribute, imported only by the process that uses it
 _IMPORT_TARGET = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*:[A-Za-z_]\w*")
 
-# an integration's API routes are served under /api/v2/integrations/<name>
+# an integration's API routes are served under /api/v2/integrations/<name>, and its AI investigation
+# API routes under /ai/v1/integrations/<name>
 _INTEGRATION_ROUTER_NAME = re.compile(r"[a-z0-9]+([_-][a-z0-9]+)*")
 
 
@@ -427,9 +428,10 @@ class IntegrationConfig(BaseModel):
     enabled: bool = Field(..., description="whether the integration is enabled or disabled")
     python_module: str = Field(..., description="the python module of the integration, imported by every ACE process")
     api_router: Optional[str] = Field(default=None, description="the integration's FastAPI APIRouter as module:attribute, served under /api/v2/integrations/<name>; only the API imports it")
+    ai_router: Optional[str] = Field(default=None, description="the integration's FastAPI APIRouter as module:attribute, served by the AI investigation API under /ai/v1/integrations/<name>; only the AI API imports it")
     gui_blueprint: Optional[str] = Field(default=None, description="a function as module:attribute that the GUI calls with its Flask app to register the integration's blueprints; only the GUI imports it")
 
-    @field_validator("api_router", "gui_blueprint")
+    @field_validator("api_router", "ai_router", "gui_blueprint")
     @classmethod
     def _validate_import_target(cls, value: Optional[str], info: ValidationInfo) -> Optional[str]:
         # a module or attribute that does not exist is found when the app imports it, which only the
@@ -440,9 +442,10 @@ class IntegrationConfig(BaseModel):
 
     @model_validator(mode="after")
     def _validate_router_name(self) -> "IntegrationConfig":
-        if self.api_router is not None and not _INTEGRATION_ROUTER_NAME.fullmatch(self.name):
-            raise ValueError(f"integration {self.name!r} declares an api_router, so its name must be lowercase "
-                             f"letters, digits, dashes and underscores: it is the routes' URL prefix")
+        routers = [hook for hook in ("api_router", "ai_router") if getattr(self, hook) is not None]
+        if routers and not _INTEGRATION_ROUTER_NAME.fullmatch(self.name):
+            raise ValueError(f"integration {self.name!r} declares an {' and an '.join(routers)}, so its name must be "
+                             f"lowercase letters, digits, dashes and underscores: it is the routes' URL prefix")
         return self
 
 class AnalysisModuleGroupConfig(BaseModel):

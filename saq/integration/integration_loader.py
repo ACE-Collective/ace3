@@ -112,7 +112,7 @@ def initialize_integrations():
 
 def apply_integration_hooks(hook: str, apply: Callable[[IntegrationConfig, Any], None]) -> None:
     """Imports the module:attribute each enabled integration names under <hook> (api_router,
-    gui_blueprint) in its integration_<name>: block, and passes the integration and the attribute to
+    ai_router, gui_blueprint) in its integration_<name>: block, and passes the integration and the attribute to
     apply. Only the app that uses a hook calls this, so no other process imports what it names. One
     that fails to import or apply is logged and left out, so one integration cannot keep an app from
     starting."""

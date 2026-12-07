@@ -21,6 +21,9 @@ integration_example:
   # optional: the APIRouter, as module:attribute, served under /api/v2/integrations/<name>.
   # only the API imports it
   api_router: example.api.router:router
+  # optional: an APIRouter, as module:attribute, served by the AI investigation API under
+  # /ai/v1/integrations/<name>; its routes gate on ai:<name>. only the AI API imports it
+  # ai_router: example.ai.router:router
   # optional: a function, as module:attribute, that the GUI calls with its Flask app to register
   # your blueprints. only the GUI imports it
   gui_blueprint: example.app.blueprint:register

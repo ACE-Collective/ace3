@@ -101,6 +101,7 @@ Follow these steps to bulid a new integration.
 1. (optional) Add an alert router that decides which queue an alert goes to. See [Routing alerts](#routing-alerts).
 1. (optional) Add GUI pages. See [Adding GUI pages](#adding-gui-pages).
 1. (optional) Add API routes for your pages and actions to call. See [Adding API routes](#adding-api-routes).
+1. (optional) Add routes to the AI investigation API. See [Adding AI investigation API routes](#adding-ai-investigation-api-routes).
 
 You can use the example provided in `integrations.example` as a starting point to create a new integration.
 
@@ -125,6 +126,9 @@ integration_example:
   # optional: your FastAPI router, as module:attribute, served under /api/v2/integrations/<name>
   # (see Adding API routes). only the API imports it
   api_router: example.api.router:router
+  # optional: your FastAPI router for the AI investigation API, as module:attribute, served under
+  # /ai/v1/integrations/<name> (see Adding AI investigation API routes). only the AI API imports it
+  # ai_router: example.ai.router:router
   # optional: a function, as module:attribute, that the GUI calls with its Flask app to register
   # your blueprints (see Adding GUI pages). only the GUI imports it, so its module is also where
   # register_observable_action() and register_alert_action() go
@@ -161,7 +165,7 @@ integration off:
   such as its `service_*:` or `module_group_*:`) is left out together with what later files set on
   it, so a site file that turns the integration off can keep its settings for it. An analysis mode
   that still lists the integration's module group or analysis module skips it with an INFO record.
-- Nothing imports its `python_module`, `api_router` or `gui_blueprint`, its cron tasks do not run
+- Nothing imports its `python_module`, `api_router`, `ai_router` or `gui_blueprint`, its cron tasks do not run
   (`docs/CRON.md`) and its `bin/` is not on `PATH`.
 - Its `src/` stays on `sys.path` and its observable classes stay mapped, so alerts saved while it
   was enabled still load their analysis and observables.
@@ -176,7 +180,7 @@ integration_example:
 
 A directory that declares more than one section is off only when every one of them is disabled.
 Until then its files are merged, its cron tasks run and its `bin/` is on `PATH`, and each section's
-`python_module`, `api_router` and `gui_blueprint` follow that section's `enabled:`.
+`python_module`, `api_router`, `ai_router` and `gui_blueprint` follow that section's `enabled:`.
 
 `ace integration disable` and `enable` are gone, and so is the file the first one wrote,
 `data/var/integrations/<directory>/disabled`. Nothing reads it, so an integration it turned off is
@@ -606,8 +610,9 @@ integration_vendor:
   serves the routes, so don't import the router module from it. The API imports `api_router` when it
   builds its app. A router that fails to import is logged at ERROR and left out, and the API starts
   without it.
-- **The integration's name is the URL prefix**, so an integration with an `api_router` is named
-  with lowercase letters, digits, dashes and underscores. Any other name fails config validation.
+- **The integration's name is the URL prefix**, so an integration with an `api_router` (or an
+  `ai_router`) is named with lowercase letters, digits, dashes and underscores. Any other name fails
+  config validation.
 
 - **Every route needs a permission gate** (`require_permission()`, from `aceapi_v2/dependencies.py`).
   The `/integrations` prefix only requires a valid credential; `tests/saq/test_permission_catalog.py`
@@ -634,6 +639,54 @@ integration_vendor:
 `from tests.aceapi_v2.conftest import client, noperm_client, unauth_client, ...` along with the
 fixtures those depend on (`_override_db_session`, `valid_api_key`, `test_user`, `session`,
 `connection`, `engine`). The routes are served by the same app the core tests use.
+
+## Adding AI investigation API routes
+
+The AI investigation API (`aceapi_ai`, served at `/ai/v1`) is a separate, read-only app for
+AI-driven alert investigation, with API-key authentication only. Name a FastAPI router for it in
+your `integration_<name>:` block as `ai_router`, and its routes are served under
+`/ai/v1/integrations/<name>`. It is independent of `api_router`: an integration can declare
+either, both or neither, and the two apps never serve each other's router.
+
+```python
+# src/vendor/ai/router.py
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
+
+from aceapi_ai.dependencies import get_current_auth
+from aceapi_v2.auth.schemas import ApiAuthResult
+from aceapi_v2.dependencies import require_permission
+
+router = APIRouter()
+
+_require_ai_vendor = require_permission("ai", "vendor", auth_dependency=get_current_auth)
+
+
+@router.get("/status")
+async def status(auth: Annotated[ApiAuthResult, Depends(_require_ai_vendor)]) -> dict:
+    ...
+```
+
+```yaml
+# etc/saq.integration.yaml
+integration_vendor:
+  name: vendor
+  ...
+  ai_router: vendor.ai.router:router
+```
+
+- **Only the AI API imports the router**, when it builds its app. A router that fails to import is
+  logged at ERROR and left out, and the AI API starts without it. The AI container holds no
+  encryption capability (`aceapi_ai/startup_checks.py`), so nothing the router does may depend on
+  decrypting a secret.
+- **Gate every route on `ai:<integration name>`**:
+  `require_permission("ai", "<name>", auth_dependency=get_current_auth)`, with `get_current_auth`
+  from `aceapi_ai.dependencies` (the AI API's API-key-only authentication), not the default of
+  `aceapi_v2`. Declaring an `ai_router` adds `ai:<name>` to the permission catalog
+  (`saq/permissions/catalog.py`, `dynamic_integration_entries()`), so it can be granted and put in an
+  API key's scope like the built-in `ai:` permissions. The `/integrations` prefix only requires a
+  valid credential; `tests/saq/test_permission_catalog.py` fails on a route without a gate.
 
 ## Keeping under a vendor's rate limit
 

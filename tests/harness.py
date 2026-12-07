@@ -560,7 +560,7 @@ def unlogged():
 def declare_integration(monkeypatch):
     """Replaces the integrations apply_integration_hooks() reads with the ones declared here, so a test
     does not see the integrations installed in this checkout. Takes the integration's name and its
-    integration_<name>: hooks (api_router=, gui_blueprint=)."""
+    integration_<name>: hooks (api_router=, ai_router=, gui_blueprint=)."""
     declared: list[IntegrationConfig] = []
     monkeypatch.setattr("saq.integration.integration_loader.get_config",
                         lambda: SimpleNamespace(integrations=declared))

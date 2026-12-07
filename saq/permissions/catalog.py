@@ -13,6 +13,12 @@ no Alembic data migration. The seed never prunes, so the row of a permission rem
 stays until ``ace perm catalog sync`` deletes it; a row grants nothing, so a stale one only stays
 listed in the UI.
 
+Two sets of ``ai:<name>`` entries are derived from the loaded configuration rather than listed in
+the constant, so a deployment's backends and integrations surface their permissions without their
+names appearing in this open-source file: one per ``ai_query_backend_<name>`` section
+(:func:`dynamic_backend_entries`) and one per integration that declares an ``ai_router``
+(:func:`dynamic_integration_entries`). :func:`get_permission_catalog` returns all of them.
+
 Note that wildcard grants (e.g. ``*:*``, ``observable:*``) are legitimate values a deployment may
 grant, but they are not literal catalog rows -- see :func:`is_grantable`.
 """
@@ -46,6 +52,10 @@ PERMISSION_CATALOG: tuple[CatalogEntry, ...] = (
     # entries; the per-backend ai:<name> entries are DERIVED from the deployment's
     # ai_query_backend_<name> config sections (see dynamic_backend_entries), so integration-provided
     # backends surface their permission without their vendor name appearing in this open-source file.
+    # Likewise an integration that declares an ai_router (served under /ai/v1/integrations/<name>)
+    # gets a DERIVED ai:<integration name> entry (see dynamic_integration_entries); by convention its
+    # routes gate on require_permission("ai", "<integration name>",
+    # auth_dependency=aceapi_ai.dependencies.get_current_auth).
     CatalogEntry("ai", "alert", "Read alerts (alert + version token, saq.log, package download) via the AI investigation API."),
     CatalogEntry("ai", "event", "Read ACE Events (metadata and mapped alerts) via the AI investigation API."),
     CatalogEntry("ai", "export", "Bulk-export every alert's database state, observable ids, detections and events, and the observable values themselves, via the AI investigation API."),
@@ -95,7 +105,8 @@ PERMISSION_CATALOG: tuple[CatalogEntry, ...] = (
 )
 
 # Convenience lookups for validation and guard tests. These cover the STATIC entries only; use
-# get_catalog_pairs() where the config-derived ai:<backend> entries must be included.
+# get_catalog_pairs() where the config-derived ai:<backend> and ai:<integration> entries must be
+# included.
 CATALOG_PAIRS: frozenset[tuple[str, str]] = frozenset((e.major, e.minor) for e in PERMISSION_CATALOG)
 
 # Permissions no API key ever holds, whatever its scope says and whether or not it inherits its
@@ -136,9 +147,43 @@ def dynamic_backend_entries() -> tuple[CatalogEntry, ...]:
     )
 
 
+def dynamic_integration_entries() -> tuple[CatalogEntry, ...]:
+    """One ai:<name> entry per integration that declares an ai_router in the loaded configuration.
+
+    An integration's AI investigation API routes are served under /ai/v1/integrations/<name>, and
+    each gates on require_permission("ai", "<name>", auth_dependency=get_current_auth) with the
+    get_current_auth of aceapi_ai.dependencies. Disabled integrations are included, as disabled
+    backends are in dynamic_backend_entries. An integration whose pair is already a static or a
+    backend entry adds nothing: the permission it gates on already exists.
+
+    Returns () when the configuration is not loaded.
+    """
+    # imported lazily: this module must stay importable before configuration load
+    from saq.configuration.config import get_config
+
+    try:
+        integrations = list(get_config().integrations)
+    except Exception:
+        return ()
+
+    existing = CATALOG_PAIRS | {(e.major, e.minor) for e in dynamic_backend_entries()}
+    entries: dict[str, CatalogEntry] = {}
+    for integration in sorted(integrations, key=lambda i: i.name):
+        # lowercase for the same reason as the backend entries
+        minor = integration.name.lower()
+        if integration.ai_router is None or ("ai", minor) in existing or minor in entries:
+            continue
+
+        entries[minor] = CatalogEntry(
+            "ai", minor, f"Read the {integration.name} integration's routes via the AI investigation API.")
+
+    return tuple(entries.values())
+
+
 def get_permission_catalog() -> tuple[CatalogEntry, ...]:
-    """The full catalog: the static constant plus the config-derived ai:<backend> entries."""
-    return PERMISSION_CATALOG + dynamic_backend_entries()
+    """The full catalog: the static constant plus the config-derived ai:<backend> and
+    ai:<integration> entries."""
+    return PERMISSION_CATALOG + dynamic_backend_entries() + dynamic_integration_entries()
 
 
 def get_catalog_pairs() -> frozenset[tuple[str, str]]:

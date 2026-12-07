@@ -370,6 +370,36 @@ def _add_backend(name: str) -> None:
     get_config().load_ai_query_backend_configs()
 
 
+def _add_integration(name: str, **hooks: str) -> None:
+    get_config().raw._data[f"integration_{name}"] = {
+        "name": name, "description": name, "enabled": False, "python_module": f"{name}_package", **hooks,
+    }
+    get_config().load_integration_configs()
+
+
+@pytest.mark.unit
+class TestIntegrationEntries:
+    def test_an_integration_with_an_ai_router_gets_its_permission(self):
+        _add_integration("vendor", ai_router="vendor.ai.router:router")
+
+        entries = [entry for entry in get_permission_catalog() if (entry.major, entry.minor) == ("ai", "vendor")]
+        assert [entry.description for entry in entries] == [
+            "Read the vendor integration's routes via the AI investigation API."]
+
+    def test_an_integration_without_one_does_not(self):
+        _add_integration("vendor", api_router="vendor.api.router:router")
+
+        assert ("ai", "vendor") not in get_catalog_pairs()
+
+    @pytest.mark.parametrize("name", ["alert", "fake"])
+    def test_a_pair_that_already_exists_is_not_repeated(self, name):
+        # a static entry, and a configured backend's
+        _add_integration(name, ai_router="vendor.ai.router:router")
+
+        pairs = [(entry.major, entry.minor) for entry in get_permission_catalog()]
+        assert pairs.count(("ai", name)) == 1
+
+
 @pytest.mark.integration
 class TestSyncPermissionCatalog:
     def test_sync_populates_and_is_idempotent(self):

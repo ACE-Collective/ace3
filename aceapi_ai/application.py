@@ -3,23 +3,25 @@
 A deliberately small app: the query routes for the configured read-only backends, backend
 discovery, alert reads (alert + version token, saq.log, package download), the ACE Event read,
 alert search (the RAG surface for agentic triage), the bulk export of alerts and observables for
-offline analysis, and health. It runs in its own container with no encryption capability (see
+offline analysis, health, and the routes integrations declare with ai_router. It runs in its own container with no encryption capability (see
 aceapi_ai.startup_checks, enforced by the entrypoint) -- nothing here may depend on decrypting
 a secret.
 """
 
 import logging
 
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request, Security
 from fastapi.responses import JSONResponse
 
 from aceapi_ai.alerts.router import router as alerts_router
+from aceapi_ai.dependencies import get_current_auth
 from aceapi_ai.events.router import router as events_router
 from aceapi_ai.export.router import router as export_router
 from aceapi_ai.health.router import router as health_router
 from aceapi_ai.query.router import build_query_router
 from aceapi_ai.search.router import router as search_router
 from saq.ai_query.registry import build_backend_registry
+from saq.integration.integration_loader import apply_integration_hooks
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,16 @@ def create_app() -> FastAPI:
     app.include_router(search_router, prefix="/search", tags=["search"])
     app.include_router(export_router, prefix="/export", tags=["export"])
     app.include_router(health_router, prefix="/health", tags=["health"])
+
+    # the router each integration names in ai_router, under /integrations/<name> so they never collide
+    # with these. Every one requires a valid credential; each route still needs its own
+    # require_permission() gate on ai:<integration name>, with auth_dependency=get_current_auth,
+    # which tests/saq/test_permission_catalog.py checks.
+    integrations_router = APIRouter()
+    apply_integration_hooks("ai_router", lambda integration, router: integrations_router.include_router(
+        router, prefix=f"/{integration.name}"))
+    app.include_router(integrations_router, prefix="/integrations", tags=["integrations"],
+                       dependencies=[Security(get_current_auth)])
 
     return app
 

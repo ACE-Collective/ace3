@@ -181,17 +181,18 @@ def run_python(code: str, timeout: int = 120) -> subprocess.CompletedProcess:
     return result
 
 
-# every ACE process imports an integration's package; only the API and the GUI load these
-_LOADED_ONLY_BY_THE_APPS = ["flask", "werkzeug", "fastapi", "app", "aceapi_v2", "saq.gui",
+# every ACE process imports an integration's package; only the APIs and the GUI load these
+_LOADED_ONLY_BY_THE_APPS = ["flask", "werkzeug", "fastapi", "app", "aceapi_v2", "aceapi_ai", "saq.gui",
                             "saq.analysis.presenter.observable_presenter"]
 
 
 def load_integration_hooks(integration_dir: str, block: str) -> dict:
     """Does in a fresh interpreter what ACE does with the integration in integration_dir: imports the python_module
-    of its integration_<block>: block, as every process does, then loads its api_router, as the API does, and calls
-    its gui_blueprint with a Flask app, as the GUI does. Returns what that loaded, for the caller to assert on:
-    name, loaded_by_package (the modules of _LOADED_ONLY_BY_THE_APPS the package import loaded), api_router (the
-    type name of what api_router names, or None), blueprints and view_functions of the Flask app, and the class
+    of its integration_<block>: block, as every process does, then loads its api_router, as the API does, and its
+    ai_router, as the AI investigation API does, and calls its gui_blueprint with a Flask app, as the GUI does.
+    Returns what that loaded, for the caller to assert on: name, loaded_by_package (the modules of
+    _LOADED_ONLY_BY_THE_APPS the package import loaded), api_router and ai_router (the type name of what each
+    names, or None), blueprints and view_functions of the Flask app, and the class
     names of the observable actions (by observable type) and the alert actions registered."""
     src = os.path.join(integration_dir, "src")
     config_path = os.path.join(integration_dir, "etc", "saq.integration.yaml")
@@ -207,6 +208,7 @@ def load_integration_hooks(integration_dir: str, block: str) -> dict:
         "    module_name, attribute = target.split(':')\n"
         "    return getattr(importlib.import_module(module_name), attribute)\n"
         "api_router = type(load(config.api_router)).__name__ if config.api_router else None\n"
+        "ai_router = type(load(config.ai_router)).__name__ if config.ai_router else None\n"
         "from flask import Flask\n"
         "flask_app = Flask('test')\n"
         "if config.gui_blueprint:\n"
@@ -217,6 +219,7 @@ def load_integration_hooks(integration_dir: str, block: str) -> dict:
         "    'name': config.name,\n"
         "    'loaded_by_package': loaded_by_package,\n"
         "    'api_router': api_router,\n"
+        "    'ai_router': ai_router,\n"
         "    'blueprints': sorted(flask_app.blueprints),\n"
         "    'view_functions': sorted(flask_app.view_functions),\n"
         "    'observable_actions': {observable_type: [action.__name__ for action in actions]\n"

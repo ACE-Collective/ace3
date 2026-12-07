@@ -112,7 +112,7 @@ def test_the_example_integration_registers_without_loading_what_it_registers():
                        "import example\n",
                        ["example.modules", "example.app", "example.api", "saq.observables.base",
                         "saq.modules.base_module", "saq.analysis.root", "saq.gui",
-                        "saq.analysis.presenter.observable_presenter", "aceapi_v2", "app", "flask", "werkzeug",
+                        "saq.analysis.presenter.observable_presenter", "aceapi_v2", "aceapi_ai", "app", "flask", "werkzeug",
                         "fastapi"])
 
 
