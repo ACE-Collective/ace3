@@ -6,7 +6,7 @@ from saq.analysis.analysis import Analysis
 from saq.analysis.observable import Observable, get_observable_type_expiration_time
 from saq.analysis.root import RootAnalysis, load_root
 from saq.configuration import get_config
-from saq.constants import DISPOSITION_DELIVERY, F_ASSET, F_EMAIL_ADDRESS, F_EMAIL_DELIVERY, F_EMAIL_FROM, F_FILE, F_FILE_LOCATION, F_FILE_NAME, F_FILE_PATH, F_FQDN, F_HOSTNAME, F_INDICATOR, F_IP, F_MAC_ADDRESS, F_MD5, F_MESSAGE_ID, F_SHA256, F_SNORT_SIGNATURE, F_TEST, F_URL, F_USER, F_YARA_RULE, create_email_delivery
+from saq.constants import DISPOSITION_DELIVERY, F_ASSET, F_EMAIL_ADDRESS, F_EMAIL_DELIVERY, F_EMAIL_FROM, F_FILE, F_FILE_LOCATION, F_FILE_NAME, F_FILE_PATH, F_FQDN, F_HOSTNAME, F_INDICATOR, F_IP, F_MAC_ADDRESS, F_MD5, F_MESSAGE_ID, F_PHONE_NUMBER, F_SHA256, F_SNORT_SIGNATURE, F_TEST, F_URL, F_USER, F_YARA_RULE, create_email_delivery
 from saq.database import get_db
 from saq.observables import create_observable
 from saq.observables.base import ObservableValueError
@@ -376,6 +376,100 @@ def test_default_normalize_value_keeps_the_value():
 def test_mac_observable_normalizes_through_the_hook():
     assert MacAddressObservable.normalize_value('00:11:22:AA:BB:CC') == '00-11-22-aa-bb-cc'
     assert MacAddressObservable.normalize_value('not a mac') is None
+
+@pytest.mark.unit
+@pytest.mark.parametrize('value', [
+    '+ 1 202 555 0143', '+1 (202) 555-0143', '1-202-555-0143', '(202)555-0143', '202.555.0143', '+12025550143'])
+def test_phone_number_observable_normalized(value):
+    root = create_root_analysis()
+    observable = root.add_observable_by_spec(F_PHONE_NUMBER, value)
+    assert observable.value == '+12025550143'
+
+@pytest.mark.unit
+@pytest.mark.parametrize('value', ['+44 20 7946 0958', '+442079460958', '+44 (0) 20 7946 0958', '+44(0)2079460958'])
+def test_phone_number_observable_international(value):
+    root = create_root_analysis()
+    assert root.add_observable_by_spec(F_PHONE_NUMBER, value).value == '+442079460958'
+
+@pytest.mark.unit
+@pytest.mark.parametrize('value, expected', [
+    ('２０２-５５５-０１４３', '+12025550143'),  # fullwidth, no +
+    ('+\U0001d7cf \U0001d7d0\U0001d7ce\U0001d7d0 \U0001d7d3\U0001d7d3\U0001d7d3 \U0001d7ce\U0001d7cf\U0001d7d2\U0001d7d1', '+12025550143'),  # mathematical bold
+    ('+４４ ２０ ７９４６ ０９５８', '+442079460958'),  # fullwidth
+    ('+٤٤ ٢٠ ٧٩٤٦ ٠٩٥٨', '+442079460958'),  # Arabic-Indic
+], ids=['fullwidth-nanp', 'math-bold-nanp', 'fullwidth-intl', 'arabic-indic-intl'])
+def test_phone_number_observable_lookalike_digits(value, expected):
+    # lures write the number in lookalike digits to slip past text filters; it is still the same number
+    root = create_root_analysis()
+    assert root.add_observable_by_spec(F_PHONE_NUMBER, value).value == expected
+
+@pytest.mark.unit
+@pytest.mark.parametrize('value', ['+44123456', '+441234567890123'])
+def test_phone_number_observable_international_length_bounds(value):
+    root = create_root_analysis()
+    assert root.add_observable_by_spec(F_PHONE_NUMBER, value).value == value
+
+@pytest.mark.unit
+@pytest.mark.parametrize('value', [
+    '12345', '987654321098765', '+1 165 555 0143', '+0 20 7946 0958', '+4412345', '+4412345678901234',
+    '202 555 014x', 'call 202-555-0143', '+ ()', ''])
+def test_invalid_phone_number_observable(value):
+    root = create_root_analysis()
+    assert root.add_observable_by_spec(F_PHONE_NUMBER, value) is None
+
+@pytest.mark.unit
+def test_phone_number_formats_are_one_observable():
+    root = create_root_analysis()
+    first = root.add_observable_by_spec(F_PHONE_NUMBER, '+ 1 202 555 0143')
+    second = root.add_observable_by_spec(F_PHONE_NUMBER, '(202)555-0143')
+    assert first is second
+
+@pytest.mark.unit
+def test_phone_number_observable_lookup_and_matches():
+    root = create_root_analysis()
+    observable = root.add_observable_by_spec(F_PHONE_NUMBER, '+12025550143')
+    assert root.get_observable_by_spec(F_PHONE_NUMBER, '1-202-555-0143') is observable
+    assert root.get_observable_by_spec(F_PHONE_NUMBER, '202-555-0144') is None
+    assert observable.matches('+1 (202) 555-0143')
+    assert not observable.matches('202-555-0144')
+    assert not observable.matches('not a number')
+
+@pytest.mark.unit
+def test_phone_number_observable_normalized_on_load():
+    root = create_root_analysis()
+    observable = root.add_observable_by_spec(F_PHONE_NUMBER, '+12025550143')
+    observable._value = '+ 1 202 555 0143'
+    root.save()
+    loaded = load_root(root.storage_dir)
+    assert loaded.get_observable(observable.uuid).value == '+12025550143'
+
+@pytest.mark.unit
+@pytest.mark.parametrize('stored_value', ['12345', '020 7946 0958', '0044 20 7946 0958', '202 555 0143 x12', '+1 202 155 0143'])
+def test_unparseable_stored_phone_number_is_kept(caplog, stored_value):
+    # an alert saved before phone_number was normalized holds values the class now rejects;
+    # loading and saving it again must not delete them, or what the alert contained changes after the fact
+    root = create_root_analysis()
+    observable = root.add_observable_by_spec(F_PHONE_NUMBER, '+12025550143')
+    observable.add_tag('callback')
+    observable.add_detection_point('known callback number')
+    observable._value = stored_value
+    root.save()
+
+    loaded = load_root(root.storage_dir)
+    kept = loaded.get_observable(observable.uuid)
+    assert kept is not None
+    assert kept.type == F_PHONE_NUMBER
+    assert kept.value == stored_value
+    assert kept.invalid
+    assert kept.has_tag('callback')
+    assert kept.has_detection_points()
+    assert root.uuid in caplog.text and observable.uuid in caplog.text
+
+    loaded.save()
+    reloaded = load_root(root.storage_dir).get_observable(observable.uuid)
+    assert reloaded.value == stored_value
+    assert reloaded.has_tag('callback')
+    assert reloaded.has_detection_points()
 
 @pytest.mark.unit
 def test_display_added_time():

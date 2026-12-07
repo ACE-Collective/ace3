@@ -1,0 +1,12 @@
+# Test file for a phone_number pattern: the observable is normalized to E.164 whatever the matched format.
+
+patterns:
+  - pattern: "Support:\\s*(\\+?\\s?1?[\\s.-]?\\(?[2-9]\\d{2}\\)?[\\s.-]?\\d{3}[\\s.-]?\\d{4})"
+    type: phone_number
+
+urls:
+  directives: []
+  tags: []
+  volatile: false
+  display_type: IOC
+  ignored_patterns: []

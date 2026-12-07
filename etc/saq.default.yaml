@@ -923,6 +923,7 @@ observable_types:
     md5: "saq.observables.file:MD5Observable"
     message_id: "saq.observables.email:MessageIDObservable"
     mutex: "saq.observables.windows:MutexObservable"
+    phone_number: "saq.observables.phone:PhoneNumberObservable"
     sha1: "saq.observables.file:SHA1Observable"
     sha256: "saq.observables.file:SHA256Observable"
     snort_sig: "saq.observables.ids:SnortSignatureObservable"

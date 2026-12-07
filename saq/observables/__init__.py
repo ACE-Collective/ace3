@@ -27,6 +27,7 @@ _EXPORTS = {
     "IDSStreetnameObservable": "saq.observables.ids",
     "AVStreetnameObservable": "saq.observables.ids",
     "IndicatorObservable": "saq.observables.intel",
+    "PhoneNumberObservable": "saq.observables.phone",
     "StringEPSObservable": "saq.observables.string",
     "StringHTMLObservable": "saq.observables.string",
     "StringJavaObservable": "saq.observables.string",
