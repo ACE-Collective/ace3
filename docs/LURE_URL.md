@@ -18,7 +18,10 @@ never on every collected email in `email` mode, where crawling each primary URL 
 the links of benign mail. It runs on every file that has an `EmailAnalysis`, in final analysis,
 after every part has had its URLs extracted. It saves a `LureURLAnalysis` on the email that
 holds the primary URL (or none), up to `max_candidates` ranked candidates, each with its score
-and the reasons behind it, and the email's subject for the alert page.
+and the reasons behind it, and the email's subject for the alert page. When there is no primary,
+`no_lure_reason` says why: `no_http_urls` (the email has no http or https URL, and its summary
+says "no link in this email") or `below_min_primary_score`. An email with no URL still gets the
+analysis, so it is told apart from an email the module never ran on.
 
 The analysis is never sealed: the module scores again on every final pass, because a module
 that also works in final analysis (`xlmdeobfuscator`) adds URLs after the first one. It keeps
@@ -97,6 +100,10 @@ line; `<b>` and `<span>` do not), to tell where each link is in a thread:
   decides it before the message ends, it was not a sign-off: `Thank you!` above a lone button is
   not a signature. A linked logo with no text does decide it, as a signature. A link's own text
   never starts a sign-off; in a plain text body, a line of URLs only is link text.
+- A link whose `utm_source` or `utm_medium` contains `signature` is in a signature block whatever
+  the lines around it say, because a spoofed company signature often has no sign-off line above
+  its row of profile links. A link wrapped by a protected URL is checked after unwrapping, since
+  the wrapper encodes the tag inside its own query.
 - The text of the newest message, the part before its signature and before the first quoted
   message, is what `attachment_reference_keywords` is matched against, as whole words, so the
   "open attachments" of an external sender banner and the "any attachments" of a confidentiality
@@ -105,7 +112,17 @@ line; `<b>` and `<span>` do not), to tell where each link is in a thread:
 The HTML body is re-parsed to separate links (`<a href>`, `<area href>`, `<form action>`) from
 images and other resources, and to read each link's text and whether it is styled as a button.
 A body over 5 MB is not parsed. If parsing fails, a warning is logged and the URLs are still
-scored, without their anchors.
+scored, without their anchors. When an HTML body has http links but none of them matches a URL
+extracted from the email, every URL scores as "not a clickable link in the body" and the lure is
+likely missing from the candidates, so a WARNING names the body part (`observable_uuid`, `path`).
+That happens when a link in the markup and the URL extracted from it are written differently.
+
+An HTML attachment (`.htm`, `.html`, `.shtml`, `.xhtml`, anywhere under an attachment) is parsed
+too, up to the same 5 MB, for two things only: the URL each `<form action>` posts to, which gets
+`form_action`, and the URLs of the scripts (`<script src>`) and stylesheets (`<link href>`) it
+loads, which count as static resources. A credential phish sent as an HTML attachment then ranks
+the endpoint that takes the password above the CDN libraries the page loads. Its `<a href>` links
+are not scored as clickable.
 
 ### Scoring
 
@@ -119,6 +136,9 @@ scored, without their anchors.
 | styled as a button (`role=button`, a `btn`/`button` class, a background, padding or border-radius style, or a `bgcolor` cell) | +15 (`button`) |
 | link text (in a PDF, the text under the link) contains a `call_to_action_keywords` entry | +20 (`call_to_action`) |
 | the only linked domain that is not the sender's | +10 (`only_domain`) |
+| the only link to its registered domain, while a strict majority (at least two) of the other links share one other domain | +10 (`outlier_domain`) |
+| link text names a domain (`Details at example.org`, or a URL) that is neither the link's own nor that of a URL it carries | +15 (`text_names_other_domain`) |
+| a `<form action>` in an HTML attachment posts to it | +20 (`form_action`) |
 | the only link in its PDF | +10 (`only_link`) |
 | unwrapped from a protected URL | +5 (`unwrapped`) |
 | has detection points | +30 (`detection`) |
@@ -127,7 +147,7 @@ scored, without their anchors.
 | in an earlier message the email quotes | 0 (`quoted_message`) |
 | same registered domain as the From or Return-Path address | -20 (`sender_domain`) |
 | URL or link text contains a `noise_keywords` entry | -30 (`noise`) |
-| path ends in an image, font or stylesheet extension | -40 (`static`) |
+| path ends in an image, font, stylesheet or script extension (`.js`, `.mjs`, `.map`), or an HTML attachment loads it as a script or stylesheet | -40 (`static`) |
 | host is in `benign_domains` | -50 (`benign`) |
 
 The highest score wins. A tie goes to the link that comes first in the body, then to the link that
@@ -141,9 +161,23 @@ of each other candidate.
 inline has its lure in the part it quotes, and that part is the email the recipient was asked to
 act on.
 
+`only_domain` compares the links with the sender's domain, which says nothing when the sender is
+spoofed or relayed. `outlier_domain` compares them with each other instead. A brand
+impersonation often carries real links of the brand it imitates, styled as buttons with
+call-to-action text just like the lure, so the two tie. Most of its links then go to the brand,
+and the lure is the one link to a domain of its own. A domain written in link text counts only
+when its suffix is a public suffix, so `Statement.pdf` names none, and the domain of an email
+address in the text does not count.
+
 When `crawl_primary` is on, the primary URL gets the `crawl` directive. Adding the directive
 puts the URL back on the engine's work stack, so phishkit scans it (its deny patterns still
 apply) and its landing page shows up in the Crawl Chains section.
+
+`crawl_runner_up_within` (off by default) also crawls the runner-up: the best candidate on a
+registered domain other than the primary's, when it scores at least `min_primary_score` and at
+most that many points below the primary. Another link on the primary's domain is passed over,
+because an impersonation's brand links rank together and crawling a second one shows nothing
+new. Crawling a runner-up is logged at INFO, once.
 
 ### Reported emails
 
@@ -181,8 +215,9 @@ file.
 | `sentence_words` | a line of more words than this is a sentence, which after a sign-off means it was not one (default 12) |
 | `sentence_end_words` | a line of at least this many words ending in `.`, `?`, `!` or `:` is a sentence too (default 8) |
 | `crawl_primary` | add the `crawl` directive to the primary URL (default true) |
+| `crawl_runner_up_within` | with `crawl_primary`, also crawl the best candidate on another domain when it scores at most this many points below the primary (default blank, off) |
 | `min_primary_score` | the lowest score that is called the lure (default 1) |
-| `weights` | the weight of each signal in the scoring table: `qr`, `body`, `attachment`, `attachment_reference`, `clickable`, `button`, `call_to_action`, `only_domain`, `only_link`, `unwrapped`, `detection`, `not_a_link`, `signature_block`, `quoted_message`, `sender_domain`, `noise`, `static`, `benign` |
+| `weights` | the weight of each signal in the scoring table: `qr`, `body`, `attachment`, `attachment_reference`, `clickable`, `button`, `call_to_action`, `only_domain`, `outlier_domain`, `text_names_other_domain`, `form_action`, `only_link`, `unwrapped`, `detection`, `not_a_link`, `signature_block`, `quoted_message`, `sender_domain`, `noise`, `static`, `benign` |
 
 A key left out of the file, or a weight left out of `weights`, keeps its built-in value. A list
 in the file replaces the built-in list; it does not add to it.

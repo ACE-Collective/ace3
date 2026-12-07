@@ -4,6 +4,7 @@ import os
 import time
 from email.message import EmailMessage
 from pathlib import Path
+from urllib.parse import quote
 
 import pikepdf
 import pytest
@@ -20,6 +21,7 @@ from saq.modules.email.lure import (
     SOURCE_BODY,
     SOURCE_QR,
     carried_urls,
+    crawled_runner_up,
     fold_carried_urls,
     is_http_url,
     Anchor,
@@ -41,6 +43,7 @@ from saq.modules.email.lure import (
 )
 from saq.modules.email.constants import KEY_PARTS
 from saq.modules.email.rfc822 import EmailAnalysis
+from saq.modules.file_analysis.archive import ArchiveAnalysis
 from saq.modules.file_analysis.pdf import PDFAnalysis, PDFLinkTextAnalysis
 from saq.modules.file_analysis.qrcode import QRCodeAnalysis
 from saq.modules.file_analysis.url_extraction import URLExtractionAnalysis
@@ -143,6 +146,65 @@ def test_parse_html_body_quote_markers(quote):
 
     assert (anchors[SIGNATURE_LINK].signature, anchors[SIGNATURE_LINK].quoted) == (True, False)
     assert (anchors[EARLIER].signature, anchors[EARLIER].quoted) == (False, True)
+
+
+CALENDAR_LURE = "https://qwxzrtplmn.wordword.example.de/aB3dE5f"
+# a spoofed company signature with no sign-off line above it: a row of image links to social profiles
+SIGNATURE_UTM_HTML = f"""<html><body>
+<p>Please sync your calendar with the new office schedule before Friday.</p>
+<p><a href="{CALENDAR_LURE}">Sync Calendars</a></p>
+<p>Pat Doe<br>Office Manager</p>
+<p><a href="https://www.example.com/company/x?utm_source=signature&amp;utm_campaign=y"
+      style="padding:4px"><img src="https://cdn.example.com/a.png" alt="Profile"></a>
+   <a href="https://social.example.org/x?utm_medium=Email_Signature" style="padding:4px"><img alt="Page"></a></p>
+</body></html>"""
+
+
+@pytest.mark.unit
+def test_parse_html_body_utm_signature_link_is_in_a_signature_block():
+    anchors = parse_html_body(SIGNATURE_UTM_HTML, SETTINGS).anchors
+
+    assert anchors["https://www.example.com/company/x?utm_source=signature&utm_campaign=y"].signature is True
+    assert anchors["https://social.example.org/x?utm_medium=Email_Signature"].signature is True
+    assert anchors[CALENDAR_LURE].signature is False
+
+
+@pytest.mark.unit
+def test_parse_text_body_utm_signature_link_is_in_a_signature_block():
+    urls = parse_text_body(
+        f"Please sync your calendar.\n{CALENDAR_LURE}\nPat Doe\nhttps://social.example.org/x?utm_source=signature\n",
+        SETTINGS).text_urls
+
+    assert urls["https://social.example.org/x?utm_source=signature"] == (True, False)
+    assert urls[CALENDAR_LURE] == (False, False)
+
+
+@pytest.mark.unit
+def test_parse_html_body_malformed_href_is_no_signature_link():
+    # urlparse raises on this, and an attacker writes the link
+    anchors = parse_html_body('<p>Hi</p><p><a href="http://[x/?utm_source=signature">x</a></p>', SETTINGS).anchors
+
+    assert anchors["http://[x/?utm_source=signature"].signature is False
+
+
+@pytest.mark.unit
+def test_crawled_runner_up_is_on_another_domain():
+    root = RootAnalysis()
+    ranked = [_candidate(root, f"https://www.example.org/{n}", [SOURCE_BODY], score=score)
+              for n, score in ((1, 80), (2, 79))]
+
+    # crawling a second link on the primary's domain shows nothing new
+    assert crawled_runner_up(ranked, LureURLSettings(crawl_runner_up_within=50)) is None
+
+
+@pytest.mark.unit
+def test_crawled_runner_up_needs_the_min_primary_score():
+    root = RootAnalysis()
+    primary = _candidate(root, "https://www.example.org/1", [SOURCE_BODY], score=5)
+    # a footer link on another domain, within the window but below min_primary_score
+    footer = _candidate(root, "https://mail.example.net/unsubscribe", [SOURCE_BODY], score=-5)
+
+    assert crawled_runner_up([primary, footer], LureURLSettings(crawl_runner_up_within=50)) is None
 
 
 @pytest.mark.unit
@@ -623,6 +685,112 @@ def test_score_candidates_no_attachment_reference():
 
 
 @pytest.mark.unit
+def test_score_candidates_outlier_domain_breaks_a_tie_with_the_brand_link():
+    # a brand impersonation that carries the brand's own tracking link: both are buttons with call-to-action text
+    root = RootAnalysis()
+    brand_button = _candidate(root, "https://track.example.com/tracking/1", [SOURCE_BODY], in_parsed_body=True,
+                              anchor=Anchor("View eDocument", True, position=0))
+    lure_button = _candidate(root, "https://messages.example.net/e/c/1", [SOURCE_BODY], in_parsed_body=True,
+                             anchor=Anchor("View Task", True, position=1))
+    brand_links = [_candidate(root, f"https://www.example.com/{path}", [SOURCE_BODY], in_parsed_body=True,
+                              anchor=Anchor(path, False, position=index + 2))
+                   for index, path in enumerate(("help", "account", "about"))]
+    settings = LureURLSettings(call_to_action_keywords=["view"], weights={"outlier_domain": 7})
+
+    # spoofed: the sender's domain is none of the links'
+    score_candidates([brand_button, lure_button, *brand_links], set(), settings)
+
+    assert lure_button.reasons[-1] == "the only link to its domain; most other links go to example.com"
+    assert lure_button.highlights[-1] == ["example.com"]
+    assert lure_button.score == brand_button.score + 7
+    for candidate in (brand_button, *brand_links):
+        assert not any(r.startswith("the only link to its domain") for r in candidate.reasons)
+    assert min([brand_button, lure_button, *brand_links], key=lambda c: c.rank_key) is lure_button
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("others", [
+    # no majority: one link each on three other domains
+    ["https://a.example.org/", "https://b.example.com/", "https://c.example.info/"],
+    # a majority of one link is no majority
+    ["https://a.example.org/"],
+    # two links each on two domains: neither holds most of the other links
+    ["https://a.example.org/", "https://b.example.org/", "https://a.example.com/", "https://b.example.com/"],
+])
+def test_score_candidates_outlier_domain_needs_a_majority_domain(others):
+    root = RootAnalysis()
+    lure_candidate = _candidate(root, LURE, [SOURCE_BODY], in_parsed_body=True, anchor=Anchor("Sync", False))
+    candidates = [_candidate(root, url, [SOURCE_BODY], in_parsed_body=True, anchor=Anchor("x", False))
+                  for url in others]
+
+    score_candidates([lure_candidate, *candidates], set(), SETTINGS)
+
+    assert not any(r.startswith("the only link to its domain") for r in lure_candidate.reasons)
+
+
+@pytest.mark.unit
+def test_score_candidates_outlier_domain_counts_links_only():
+    root = RootAnalysis()
+    lure_candidate = _candidate(root, LURE, [SOURCE_BODY], in_parsed_body=True, anchor=Anchor("Sync", False))
+    # images on the brand's CDN are not links the recipient follows
+    images = [_candidate(root, f"https://cdn.example.com/{n}.png", [SOURCE_BODY], in_parsed_body=True)
+              for n in range(3)]
+
+    score_candidates([lure_candidate, *images], set(), SETTINGS)
+
+    assert not any(r.startswith("the only link to its domain") for r in lure_candidate.reasons)
+
+
+@pytest.mark.unit
+def test_score_candidates_link_text_names_another_domain():
+    root = RootAnalysis()
+    settings = LureURLSettings(weights={"text_names_other_domain": 9})
+    lure_candidate = _candidate(root, "https://x1.example.net/charge", [SOURCE_ATTACHMENT], pdf_link=True,
+                                anchor=Anchor("View Charge Details at Example.org", False, pdf=True))
+    url_text = _candidate(root, "https://sync.example.de/a", [SOURCE_BODY], in_parsed_body=True,
+                          anchor=Anchor("https://teams.example.com/meet/sync?id=1", False))
+    own_domain = _candidate(root, "https://www.example.org/charges", [SOURCE_BODY], in_parsed_body=True,
+                            anchor=Anchor("www.example.org", False))
+    # a click tracker whose text names the page it carries
+    tracker = _candidate(root, "https://click.example.info/c?u=https%3A%2F%2Fshop.example.com%2F", [SOURCE_BODY],
+                         in_parsed_body=True, anchor=Anchor("shop.example.com", False),
+                         carries=["https://shop.example.com/"])
+    # neither a file name nor an email address is a domain
+    file_name = _candidate(root, "https://files.example.net/a", [SOURCE_BODY], in_parsed_body=True,
+                           anchor=Anchor("Open Statement.pdf", False))
+    address = _candidate(root, "https://mail.example.net/a", [SOURCE_BODY], in_parsed_body=True,
+                         anchor=Anchor("write to help@example.org", False))
+    no_domain_text = [own_domain, tracker, file_name, address]
+    score_candidates([lure_candidate], set(), LureURLSettings(weights={"text_names_other_domain": 0}))
+    base = lure_candidate.score
+
+    for candidate in (lure_candidate, url_text, *no_domain_text):
+        score_candidates([candidate], set(), settings)
+
+    assert lure_candidate.reasons[-1] == "link text names example.org, not the link's own domain"
+    assert lure_candidate.highlights[-1] == ["example.org"]
+    assert lure_candidate.score == base + 9
+    assert url_text.reasons[-1] == "link text names example.com, not the link's own domain"
+    for candidate in no_domain_text:
+        assert not any(r.startswith("link text names") for r in candidate.reasons), candidate.observable.value
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("url", [
+    "https://cdn.example.org/jquery.min.js",
+    "https://cdn.example.org/app.mjs",
+    "https://cdn.example.org/app.js.map",
+])
+def test_score_candidates_scripts_are_static(url):
+    root = RootAnalysis()
+    script = _candidate(root, url, [SOURCE_ATTACHMENT], attachments=["statement.html"])
+
+    score_candidates([script], set(), SETTINGS)
+
+    assert "points at an image or static resource" in script.reasons
+
+
+@pytest.mark.unit
 def test_highlights_link_text():
     root = RootAnalysis()
     candidate = _candidate(root, LURE, [SOURCE_BODY], in_parsed_body=True, anchor=Anchor("Review Document", True))
@@ -1031,6 +1199,72 @@ def test_collector_missing_body(root_analysis, tmp_path, caplog):
     assert record.root_uuid == root_analysis.uuid
 
 
+@pytest.mark.integration
+def test_collector_warns_when_no_url_matches_an_anchor(root_analysis, tmp_path, caplog):
+    # the body has links, but the URL extracted from it is not one of them
+    email_file, email_analysis, body = _email_tree(root_analysis, tmp_path, LURE_HTML)
+    _extracted(body, "https://other.example.info/page")
+
+    with caplog.at_level(logging.WARNING):
+        [candidate] = CandidateCollector(root_analysis.uuid).collect(email_analysis)
+
+    assert candidate.anchor is None
+    [record] = [r for r in caplog.records if "match none of the URLs" in r.getMessage()]
+    assert record.levelno == logging.WARNING
+    assert record.root_uuid == root_analysis.uuid
+    assert record.observable_uuid == body.uuid
+
+
+@pytest.mark.integration
+def test_collector_does_not_warn_when_a_url_matches_an_anchor(root_analysis, tmp_path, caplog):
+    email_file, email_analysis, body = _email_tree(root_analysis, tmp_path, LURE_HTML)
+    _extracted(body, LURE, LOGO)
+
+    with caplog.at_level(logging.WARNING):
+        CandidateCollector(root_analysis.uuid).collect(email_analysis)
+
+    assert "match none of the URLs" not in caplog.text
+
+
+@pytest.mark.integration
+def test_collector_html_attachment_form_and_scripts(root_analysis, tmp_path):
+    email_file, email_analysis, body = _email_tree(root_analysis, tmp_path, "<p>see attached</p>")
+    archive = _file(email_analysis, tmp_path, "statement.zip", "zip")
+    extracted = ArchiveAnalysis()
+    archive.add_analysis(extracted)
+    # an HTML attachment inside an archive is parsed too
+    page = _file(extracted, tmp_path, "statement.html", HTML_ATTACHMENT)
+    _extracted(page, FORM_ENDPOINT, "https://cdn.example.com/npm/bootstrap/dist", "https://help.example.info/")
+
+    candidates = {c.observable.value: c for c in CandidateCollector(root_analysis.uuid).collect(email_analysis)}
+
+    assert candidates[FORM_ENDPOINT].form_in == "statement.html"
+    assert candidates["https://cdn.example.com/npm/bootstrap/dist"].resource is True
+    assert candidates["https://help.example.info/"].form_in is None
+    assert candidates["https://help.example.info/"].resource is False
+
+
+@pytest.mark.integration
+def test_collector_unparseable_html_attachment(root_analysis, tmp_path, monkeypatch, caplog):
+    email_file, email_analysis, body = _email_tree(root_analysis, tmp_path, "<p>see attached</p>")
+    page = _file(email_analysis, tmp_path, "statement.html", HTML_ATTACHMENT)
+    _extracted(page, FORM_ENDPOINT)
+
+    def _fail(html):
+        raise ValueError("bad markup")
+
+    monkeypatch.setattr(lure, "parse_html_attachment", _fail)
+    with caplog.at_level(logging.WARNING):
+        [candidate] = CandidateCollector(root_analysis.uuid).collect(email_analysis)
+
+    # the URL is still a candidate, only without what the markup says about it
+    assert candidate.observable.value == FORM_ENDPOINT
+    assert candidate.form_in is None
+    [record] = [r for r in caplog.records if "unable to parse HTML attachment" in r.getMessage()]
+    assert record.levelno == logging.ERROR and record.exc_info
+    assert record.observable_uuid == page.uuid
+
+
 def _module(root):
     return AnalysisModuleAdapter(LureURLAnalyzer(
         context=create_test_context(root=root), config=get_analysis_module_config("lure_url_analyzer")))
@@ -1054,9 +1288,12 @@ def test_module_rescores_when_a_later_final_pass_adds_urls(root_analysis, tmp_pa
     email_file, email_analysis, body = _email_tree(root_analysis, tmp_path, "<p>see the attached sheet</p>")
     module = _module(root_analysis)
 
-    # nothing to score yet, and the analysis stays open
+    # nothing to score yet: the analysis is stored with no candidates, and stays open
     assert module.execute_final_analysis(email_file) == AnalysisExecutionResult.INCOMPLETE
-    assert not email_file.get_analysis(LureURLAnalysis)
+    empty = email_file.get_analysis(LureURLAnalysis)
+    assert empty.primary is None and empty.candidates == []
+    assert empty.details["no_lure_reason"] == "no_http_urls"
+    assert not empty.completed
 
     # a module that also works in final analysis (xlmdeobfuscator) adds the lure afterwards
     sheet = _file(email_analysis, tmp_path, "invoice.xls", "sheet")
@@ -1068,6 +1305,7 @@ def test_module_rescores_when_a_later_final_pass_adds_urls(root_analysis, tmp_pa
 
     analysis = email_file.get_analysis(LureURLAnalysis)
     assert analysis.primary["url"] == LURE
+    assert analysis.details["no_lure_reason"] is None
     assert not analysis.completed
     assert lure_url.has_directive(DIRECTIVE_CRAWL)
     assert caplog.text.count(f"is {LURE}") == 1
@@ -1092,6 +1330,44 @@ def test_module_crawl_primary_off_and_max_candidates(root_analysis, tmp_path, mo
     assert analysis.primary["url"] == LURE
     assert len(analysis.candidates) == 2
     assert not any(url.has_directive(DIRECTIVE_CRAWL) for url in urls)
+
+
+RUNNER_UP = "https://portal.example.net/c"
+# two buttons on the primary's domain, then the best link on another domain, 20 points behind
+RUNNER_UP_HTML = f"""<p>Your charge is ready.</p>
+<p><a href="https://www.example.org/a" class="button">View charge</a></p>
+<p><a href="https://www.example.org/b" class="button">View notice</a></p>
+<p><a href="{RUNNER_UP}" class="button">Details</a></p>
+<p><a href="https://help.example.info/d">Help</a></p>"""
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("setting, crawled", [
+    ("crawl_runner_up_within: 20\n", True),
+    ("crawl_runner_up_within: 19\n", False),
+    # off by default
+    ("", False),
+    # the runner-up is crawled only alongside the primary
+    ("crawl_runner_up_within: 20\ncrawl_primary: false\n", False),
+])
+def test_module_crawls_the_runner_up_on_another_domain(root_analysis, tmp_path, monkeypatch, caplog, setting, crawled):
+    _settings_file(tmp_path, monkeypatch, setting + "weights:\n  outlier_domain: 0\n")
+    email_file, email_analysis, body = _email_tree(root_analysis, tmp_path, RUNNER_UP_HTML)
+    urls = {url.value: url for url in _extracted(
+        body, "https://www.example.org/a", "https://www.example.org/b", RUNNER_UP, "https://help.example.info/d")}
+
+    with caplog.at_level(logging.INFO):
+        _module(root_analysis).execute_final_analysis(email_file)
+        # a pass that changes nothing does not log it again
+        _module(root_analysis).execute_final_analysis(email_file)
+
+    scores = {c["url"]: c["score"] for c in email_file.get_analysis(LureURLAnalysis).candidates}
+    assert scores["https://www.example.org/a"] - scores[RUNNER_UP] == 20
+    assert urls[RUNNER_UP].has_directive(DIRECTIVE_CRAWL) is crawled
+    # the second link on the primary's domain is not the runner-up, nor is a lower one
+    assert not urls["https://www.example.org/b"].has_directive(DIRECTIVE_CRAWL)
+    assert not urls["https://help.example.info/d"].has_directive(DIRECTIVE_CRAWL)
+    assert caplog.text.count(f"crawling runner-up {RUNNER_UP}") == (1 if crawled else 0)
 
 
 def _load_settings(path) -> LureURLSettings:
@@ -1382,7 +1658,77 @@ def test_engine_reported_email_prefers_the_inner_email(root_analysis, tmp_path):
 def test_engine_no_urls(root_analysis, tmp_path):
     root, analysis = _analyze(root_analysis, tmp_path, _message("hello", text="no links here"))
 
-    assert analysis is False or analysis is None
+    # stored, so that an email with no link is told apart from one the module never ran on
+    assert analysis.primary is None
+    assert analysis.candidates == []
+    assert analysis.details["no_lure_reason"] == "no_http_urls"
+    assert analysis.details["subject"] == "hello"
+    assert analysis.summary == "Lure URL Analysis: no link in this email"
+    assert build_lure_urls(root) == []
+
+
+@pytest.mark.integration
+def test_engine_utm_signature_row_is_not_the_lure(root_analysis, tmp_path):
+    root, analysis = _analyze(root_analysis, tmp_path, _message("calendar sync", html=SIGNATURE_UTM_HTML))
+
+    assert analysis.primary["url"] == CALENDAR_LURE
+    candidates = {c["url"]: c for c in analysis.candidates}
+    assert "in a signature block" in candidates["https://social.example.org/x?utm_medium=Email_Signature"]["reasons"]
+
+
+@pytest.mark.integration
+def test_engine_wrapped_utm_signature_row_is_not_the_lure(root_analysis, tmp_path):
+    # Safelinks encodes the profile link, and its utm_source, inside its own query
+    profile = "https://social.example.org/x?utm_source=signature"
+    wrapper = f"https://nam01.safelinks.protection.outlook.com/?url={quote(profile, safe='')}&data=05&reserved=0"
+    html = SIGNATURE_UTM_HTML.replace("https://social.example.org/x?utm_medium=Email_Signature", wrapper)
+
+    root, analysis = _analyze(root_analysis, tmp_path, _message("calendar sync", html=html),
+                              ("protected_url_analyzer",))
+
+    assert analysis.primary["url"] == CALENDAR_LURE
+    candidates = {c["url"]: c for c in analysis.candidates}
+    assert "in a signature block" in candidates[profile]["reasons"]
+
+
+FORM_ENDPOINT = "https://collect.example.net/post.php"
+# a credential phish sent as an HTML attachment: its libraries come from CDNs, its form posts the password
+HTML_ATTACHMENT = f"""<html><head>
+<script src="https://cdn.example.com/npm/bootstrap/dist"></script>
+<script src="https://cdn.example.org/jquery.min.js"></script>
+<link rel="stylesheet" href="https://cdn.example.org/fonts?family=Roboto">
+</head><body>
+<form action="{FORM_ENDPOINT}" method="post"><input name="password" type="password"><button>Sign in</button></form>
+</body></html>"""
+
+
+@pytest.mark.integration
+def test_engine_html_attachment_form_beats_its_scripts(root_analysis, tmp_path):
+    message = _message("statement", text="Your statement is ready.")
+    message.add_attachment(HTML_ATTACHMENT, subtype="html", filename="statement.html")
+
+    root, analysis = _analyze(root_analysis, tmp_path, message)
+
+    assert analysis.primary["url"] == FORM_ENDPOINT
+    assert "a form in statement.html posts to it" in analysis.primary["reasons"]
+    candidates = {c["url"]: c for c in analysis.candidates}
+    for resource in ("https://cdn.example.com/npm/bootstrap/dist", "https://cdn.example.org/jquery.min.js",
+                     "https://cdn.example.org/fonts?family=Roboto"):
+        assert "points at an image or static resource" in candidates[resource]["reasons"], resource
+
+
+@pytest.mark.integration
+def test_engine_lure_beside_the_brand_links_it_imitates(root_analysis, tmp_path):
+    html = """<p>You have an outstanding task.</p>
+<p><a href="https://track.example.com/tracking/1" class="button">View eDocument</a></p>
+<p><a href="https://messages.example.net/e/c/1" class="button">View Task</a></p>
+<p><a href="https://www.example.com/help">Help</a> <a href="https://www.example.com/account">Account</a></p>"""
+
+    root, analysis = _analyze(root_analysis, tmp_path, _message("outstanding task", sender="spoof@example.info",
+                                                                html=html))
+
+    assert analysis.primary["url"] == "https://messages.example.net/e/c/1"
+    assert "the only link to its domain; most other links go to example.com" in analysis.primary["reasons"]
 
 
 @pytest.mark.integration
@@ -1392,6 +1738,7 @@ def test_engine_footer_links_only_have_no_primary(root_analysis, tmp_path):
     root, analysis = _analyze(root_analysis, tmp_path, _message("order", html=html))
 
     assert analysis.primary is None
+    assert analysis.details["no_lure_reason"] == "below_min_primary_score"
     assert analysis.candidates[0]["url"] == UNSUBSCRIBE
     assert analysis.summary == "Lure URL Analysis: no lure URL identified"
     assert not any(o.has_directive(DIRECTIVE_CRAWL) for o in root.get_observables_by_type(F_URL))
