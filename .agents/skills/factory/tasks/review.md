@@ -18,6 +18,8 @@ bin/exec-in-container.sh /venv/bin/python .agents/skills/ace-review/scripts/find
 python3 $F post-review TICKET --repo <name> --bundle $B
 ```
 
+Then make the PR match the round's *Merge danger* line: when the line says the door label is missing or wrong, `$F pr-labels TICKET --repo <name> --add <door>`, plus `--remove <the other door>` when the PR has it (`pr-labels` with no arguments prints its labels); when it says the *Merge danger* section is missing or wrong, rewrite that section alone (`pr-description` skill) and `$F pr-body TICKET --repo <name> --body-file <file>`. Do this every round, a ship included: promote marks the PR ready without another look.
+
 `post-review` refuses when the PR's head moved since the review; push and review again. It refuses a report that would put internal detail on the public PR: fix the report's wording (a reviewer quoted something internal), never the denylist.
 
 ### File the backlog

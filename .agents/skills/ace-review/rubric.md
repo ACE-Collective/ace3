@@ -44,6 +44,16 @@ Six reviewers each fill a list, so some findings are always left over. A round w
 
 When the tests weren't run (lock held, range not checked out), the verdict may not be "ship". Say "fix-first: tests not verified" unless the change has no code (docs only). Likewise, while `rule_changes_status` is `pending` say "fix-first: rule changes need your decision", and when it is `rejected` the rule changes are a fix-first finding of their own.
 
+## Merge danger
+
+Every round, fix rounds included, the lead rates the whole change (`diff.patch`, not only the delta) a one-way or two-way door, with its blast radius, by the definitions under *Merge danger* in `.agents/skills/pr-description/SKILL.md`. A fix can move a change through a door either way: a rework that adds a purge, or one that puts a rename behind an alias. So rate it again from the code, never by copying the last round's rating.
+
+- **One-way** when any step in the change is, and name each such step with its `file:line`.
+- Compare the rating with the PR's door label and *Merge danger* section in `pr.md` (in factory mode, `factory.py pr-labels TICKET --repo <name>` prints the labels), and with the last round's report (`$B/../round-<N-1>/report.md`). Say when the PR is missing the label or the section, when either disagrees with the rating, and when the rating changed since the last round and which commit moved it.
+- A disagreement with the PR is not a finding and never changes the verdict. The fixer updates the label and the section (SKILL.md step 7).
+
+The design reviewer reports a one-way step that the change could make two-way as a finding: dimension `design`, severity fix-first, `fix` naming the restructuring (expand then contract, readers before writers, quarantine then purge, off by default, backfill outside the migration, alias the old name). Its bucket follows *Lead judgment*: act on when the irreversible step loses or rewrites data that has no other copy, or acts outside ACE, on a path the change makes run in production, and the restructuring fits in this change; consider otherwise. A step that has to stay one-way (purging data is the point) is no finding: the report names it in the *Merge danger* line instead.
+
 ## Design flaws worked around
 
 Sometimes a change is shaped by a flaw in ACE's design rather than by a mistake of its own. The maintainer hears about every such flaw and decides whether to stop or keep going; either way it becomes a `design flaw` issue in core's repo. A flaw never holds the change up by itself.
@@ -176,6 +186,8 @@ Write no file when there are none.
 **Verdict: <SHIP | FIX-FIRST | REWORK>**: <2-4 sentences: the one or two things that decide it>
 
 **Step back:** <when a chain in summary.json is 2 or more deep: its ids, and that its fixes share a wrong premise, so take them out of this branch and give the first finding its own PR rather than a third fix. Otherwise only from round 4 on, when the verdict isn't ship: the new findings per round from target.json's history, and the part of the change that keeps producing them.>
+
+**Merge danger:** <one-way | two-way> door, blast radius <what breaks if it is wrong>. <for one-way: each irreversible step, `file:line`>. <PR: label and section agree | missing the label | missing the section | labeled <door>, should be <door> | section says <door>, should be <door>>. <"Changed since round N-1: <door> to <door>, by <commit>" when it did>
 
 **Intent:** <intent.md in one or two lines (a fix round with no correctness reviewer reuses the last round's): the stated problem, whether the change solves it at its cause, and whether that cause is shown or argued>
 
