@@ -1,7 +1,9 @@
 import logging
-from typing import Dict, Any
+from typing import Optional
 
 from saq.analysis.observable_registry import ObservableRegistry
+from saq.analysis.serialize.observable_serializer import KEY_TYPE, KEY_VALUE
+from saq.observables.base import DefaultObservable
 
 
 class ObservableRegistrySerializer:
@@ -25,13 +27,14 @@ class ObservableRegistrySerializer:
         return serialized_store
     
     @staticmethod
-    def deserialize(registry: ObservableRegistry, json_data: dict):
+    def deserialize(registry: ObservableRegistry, json_data: dict, root_uuid: Optional[str] = None):
         """
         Deserialize dict loaded from JSON into an existing ObservableRegistry.
         
         Args:
             registry: The existing ObservableRegistry to deserialize into.  This is modified in place.
             json_data: Dict containing serialized observable store (uuid -> observable json)
+            root_uuid: The uuid of the root being loaded, for the log.
             
         Returns:
             ObservableRegistry instance with loaded observables
@@ -40,24 +43,27 @@ class ObservableRegistrySerializer:
 
         registry.clear()
         
-        invalid_uuids = []
         for uuid, observable_json in json_data.items():
             # Create observable from JSON dict
             observable = create_observable_from_dict(observable_json)
-            if observable:
-                # Set the JSON to restore all properties
-                observable.json = observable_json
-                # Store in registry
-                registry._store[uuid] = observable
-            else:
-                logging.warning("invalid observable type {} value {}".format(
-                    observable_json.get('type'), observable_json.get('value')))
-                invalid_uuids.append(uuid)
-        
-        # Remove any invalid observables that couldn't be loaded
-        for uuid in invalid_uuids:
-            if uuid in registry._store:
-                del registry._store[uuid]
+            if observable is None:
+                # the type rejects the stored value, which a stricter rule added after the root was saved
+                # does. dropping it would drop its analysis, tags and detections, and the next save would
+                # make that permanent, so it is kept as stored and never analyzed. a DefaultObservable,
+                # because a typed class built around a value its setter rejected lacks what the setter parses
+                o_type, o_value = observable_json[KEY_TYPE], observable_json[KEY_VALUE]
+                logging.warning(
+                    f"observable {uuid} type {o_type} value {o_value!r} in root {root_uuid} is not a valid "
+                    f"value of its type: loaded as invalid and will not be analyzed",
+                    extra={"observable_uuid": uuid, "observable_type": o_type, "observable_value": o_value,
+                           "root_uuid": root_uuid})
+                observable = DefaultObservable(o_type, o_value)
+                observable.invalid = True
+
+            # Set the JSON to restore all properties
+            observable.json = observable_json
+            # Store in registry
+            registry._store[uuid] = observable
 
         # Resolve relationship targets from UUID strings to Observable objects
         # This must happen after all observables are loaded into the registry

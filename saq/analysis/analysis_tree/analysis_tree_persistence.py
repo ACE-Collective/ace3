@@ -1,4 +1,4 @@
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 
 from saq.analysis.analysis import Analysis
 from saq.analysis.dependency_manager import AnalysisDependencyManager
@@ -102,14 +102,15 @@ class AnalysisTreePersistenceManager:
         """
         return ObservableRegistrySerializer.serialize(self.observable_registry)
 
-    def deserialize_observable_registry(self, json_data: dict, inject_managers=True):
+    def deserialize_observable_registry(self, json_data: dict, inject_managers=True, root_uuid: Optional[str] = None):
         """Deserializes observable registry data from a dictionary.
         
         Args:
             json_data: Dictionary containing serialized observable registry data
             inject_managers: If True, injects managers into observables after deserialization
+            root_uuid: The uuid of the root being loaded, for the log
         """
-        ObservableRegistrySerializer.deserialize(self.observable_registry, json_data)
+        ObservableRegistrySerializer.deserialize(self.observable_registry, json_data, root_uuid=root_uuid)
 
         if inject_managers:
             # inject managers into observables

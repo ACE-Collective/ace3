@@ -259,8 +259,8 @@ class AnalysisTreeManager:
     def serialize_observable_registry(self) -> dict:
         return self.persistence_manager.serialize_observable_registry()
 
-    def deserialize_observable_registry(self, json_data: dict):
-        self.persistence_manager.deserialize_observable_registry(json_data)
+    def deserialize_observable_registry(self, json_data: dict, root_uuid: Optional[str] = None):
+        self.persistence_manager.deserialize_observable_registry(json_data, root_uuid=root_uuid)
 
     def serialize_dependency_tracking(self) -> list[dict]:
         return self.persistence_manager.serialize_dependency_tracking()

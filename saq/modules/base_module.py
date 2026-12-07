@@ -645,6 +645,11 @@ class AnalysisModule(FileWatcherMixin):
         if self.generated_analysis_type is None:
             return False
 
+        # a stored value its type now rejects is kept when the root loads, but never analyzed
+        # (ObservableRegistrySerializer.deserialize)
+        if observable.invalid:
+            return False
+
         # does this analysis module require that the observable be on a detection path?
         if self.requires_detection_path:
             if not observable.is_on_detection_path():

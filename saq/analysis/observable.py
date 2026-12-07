@@ -62,6 +62,7 @@ class Observable(BaseNode):
         self._grouping_target = False
         self._volatile = volatile
         self._ignored = False
+        self._invalid = False
 
         self._cache_id = None
         self._faqueue_search_url = None
@@ -172,6 +173,17 @@ class Observable(BaseNode):
     def ignored(self, value: bool):
         assert isinstance(value, bool)
         self._ignored = value
+
+    @property
+    def invalid(self) -> bool:
+        """True when this observable's stored value is one its type now rejects. Only loading a root sets it
+        (ObservableRegistrySerializer.deserialize). It is not serialized, so each load works it out again."""
+        return self._invalid
+
+    @invalid.setter
+    def invalid(self, value: bool):
+        assert isinstance(value, bool)
+        self._invalid = value
 
     @property
     def type(self) -> str:
