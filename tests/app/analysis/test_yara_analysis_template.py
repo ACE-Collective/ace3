@@ -1,4 +1,5 @@
 import base64
+import os
 import re
 
 import pytest
@@ -15,10 +16,10 @@ def _render(app, scan_result: dict) -> str:
     return _render_analysis(app, analysis)
 
 
-def _render_analysis(app, analysis: YaraScanResults_v3_4) -> str:
+def _render_analysis(app, analysis: YaraScanResults_v3_4, **context) -> str:
     presenter = YaraScanResults_v3_4_Presenter(analysis)
     template = app.jinja_env.get_template(presenter.template_path)
-    return template.render(analysis=analysis, analysis_presenter=presenter, ace_config=get_config())
+    return template.render(analysis=analysis, analysis_presenter=presenter, ace_config=get_config(), **context)
 
 
 # the context of a match on "world" at offset 7 of "Hello, world!\n"
@@ -48,7 +49,7 @@ def _scan_result(**kwargs) -> dict:
 def test_target_and_meta_are_monospaced_and_meta_is_pretty_json(app):
     html = _render(app, _scan_result())
 
-    assert "<td><code>/opt/ace/data/&lt;b&gt;file&lt;/b&gt;.txt</code></td>" in html
+    assert "<code>/opt/ace/data/&lt;b&gt;file&lt;/b&gt;.txt</code>" in html
     assert ('<pre class="mb-0 yara-meta">'
             '<span class="yara-meta-line">{</span>\n'
             '<span class="yara-meta-line">    &#34;description&#34;: &#34;&lt;script&gt;x&lt;/script&gt;&#34;,</span>\n'
@@ -160,6 +161,39 @@ def test_scanned_saved_and_reloaded_result_renders(app, socket_dir, write_rules,
     assert "Show full rule" in html
     assert '<mark>        $a = &#34;world&#34; nocase</mark>' in html
     assert 'value <b>world</b>' in html
+
+
+def _file_analysis(root_analysis, content: bytes = b"Hello, world!\n"):
+    file_path = root_analysis.create_file_path("target.txt")
+    with open(file_path, "wb") as fp:
+        fp.write(content)
+
+    observable = root_analysis.add_file_observable(file_path)
+    analysis = YaraScanResults_v3_4()
+    analysis.scan_results = [_scan_result(), _scan_result(rule="other_rule")]
+    return observable, analysis
+
+
+@pytest.mark.integration
+def test_target_links_to_view_and_download_the_file(app, root_analysis):
+    observable, analysis = _file_analysis(root_analysis)
+    html = _render_analysis(app, analysis, alert=root_analysis, observable=observable)
+
+    file_url = f"/api/v2/alerts/{root_analysis.uuid}/observables/{observable.uuid}"
+    # once per rule
+    assert html.count(f'href="{file_url}/text"') == 2
+    assert html.count(f'href="{file_url}/hex"') == 2
+    assert html.count(f'href="{file_url}/zip"') == 2
+
+
+@pytest.mark.integration
+def test_target_has_no_file_links_when_the_file_is_gone(app, root_analysis):
+    observable, analysis = _file_analysis(root_analysis)
+    os.remove(observable.full_path)
+    html = _render_analysis(app, analysis, alert=root_analysis, observable=observable)
+
+    assert "/api/v2/alerts/" not in html
+    assert "<code>/opt/ace/data/&lt;b&gt;file&lt;/b&gt;.txt</code>" in html
 
 
 def _rule_view(html: str) -> str:

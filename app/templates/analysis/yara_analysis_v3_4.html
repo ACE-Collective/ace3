@@ -17,6 +17,7 @@
     }
 </style>
 {% if analysis.details and 'scan_results' in analysis.details %}
+{% set file_url = '/api/v2/alerts/' ~ alert.uuid ~ '/observables/' ~ observable.uuid if alert is defined and alert and observable is defined and observable and observable.exists else None %}
 {% for yara_result in analysis.details['scan_results'] %}
 {% set string_patterns = yara_result.get('string_patterns') or {} %}
 {% set rule_source = None if ace_config.gui.hide_intel else yara_result.get('rule_source') %}
@@ -29,7 +30,16 @@
         <table class="table">
         <tr>
             <td>target</td>
-            <td><code>{{yara_result['target']}}</code></td>
+            <td>
+                <code>{{yara_result['target']}}</code>
+                {% if file_url %}
+                <span class="ms-2 text-nowrap">
+                    <a class="btn btn-sm btn-outline-secondary" target="_blank" rel="noopener" href="{{file_url}}/text" title="View the file as text"><i class="bi bi-file-text"></i> Text</a>
+                    <a class="btn btn-sm btn-outline-secondary" target="_blank" rel="noopener" href="{{file_url}}/hex" title="View the file as a hex dump"><i class="bi bi-file-binary"></i> Hex</a>
+                    <a class="btn btn-sm btn-outline-secondary" href="{{file_url}}/zip" title="Download the file as a zip (password: infected)"><i class="bi bi-download"></i> Download ZIP</a>
+                </span>
+                {% endif %}
+            </td>
         </tr>
         {% if yara_result['meta'] | count > 0 or rule_source %}
         <tr>
