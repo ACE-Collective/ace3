@@ -1,8 +1,9 @@
 """Reads ACE's built-in signatures
 
-Built-ins are not loaded from a rule repository at all - they are the static
-table of identities in saq/signatures/builtin.py, one per piece of ACE-native
-detection logic that has no external rule behind it."""
+Built-ins are not loaded from a rule repository at all - they are the table of
+identities in saq/signatures/builtin.py, one per piece of ACE-native detection
+logic that has no external rule behind it, plus those integrations register for
+their own."""
 
 from saq.signatures.builtin import BUILTIN_SIGNATURES, get_builtin_signature_version
 from saq.signatures.loaders.util import content_hash, sort_signatures

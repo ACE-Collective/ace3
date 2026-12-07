@@ -1,16 +1,20 @@
 """built-in detection signature registry
 
 this module holds the *built-in* detection signatures: stable identities for
-ACE's own (native) detection logic, where there is no external rule/uuid. it is
-distinct from the external-rule "signatures" config domain
-(etc/saq.signatures.default.yaml, signature_repos) which manages cloned rule
-repositories.
+ACE's own (native) detection logic, where there is no external rule/uuid, and for
+the detection logic of integrations, which register theirs here
+(register_builtin_signature, docs/INTEGRATIONS.md). it is distinct from the
+external-rule "signatures" config domain (etc/saq.signatures.default.yaml,
+signature_repos) which manages cloned rule repositories.
 
 kept intentionally lightweight (only stdlib imports) so that
-saq.analysis.detection_point can import from it without creating import cycles.
+saq.analysis.detection_point can import from it without creating import cycles,
+and so that an integration's python_module can register through it on import
+(tests/saq/test_imports.py).
 """
 
 import os
+import uuid
 from dataclasses import dataclass
 
 # version sentinel used when a version cannot be determined: a real signature
@@ -81,7 +85,8 @@ BUILTIN_SIGNATURE_UUID = GENERIC.uuid
 # applied on load to detection points serialized before signature attribution existed
 LEGACY_SIGNATURE_UUID = LEGACY.uuid
 
-# uuid -> BuiltinSignature lookup
+# uuid -> BuiltinSignature lookup: ACE's own, then each integration's as it registers them.
+# readers hold a reference to this dict, so it is changed in place and never rebound.
 BUILTIN_SIGNATURES = {
     s.uuid: s
     for s in (
@@ -107,3 +112,41 @@ BUILTIN_SIGNATURES = {
         LEGACY,
     )
 }
+
+
+def register_builtin_signature(signature: BuiltinSignature) -> BuiltinSignature:
+    """Adds an integration's signature for its own detection logic to BUILTIN_SIGNATURES, so its
+    detections get the builtin family and the signature lists and SVS name it. Returns the signature,
+    so the module that registers it is the one that defines it, and no detection can use the uuid
+    before it is registered:
+
+        MY_DETECTION = register_builtin_signature(BuiltinSignature("my_detection", "<uuid>", "..."))
+
+    Registering the same signature again does nothing. A uuid or name another signature has, or a
+    uuid not in the lowercase form `python3 -m uuid` prints, raises ValueError: detections are
+    matched to their signature by the uuid string."""
+    existing = BUILTIN_SIGNATURES.get(signature.uuid)
+    if existing == signature:
+        return existing
+
+    if existing is not None:
+        raise ValueError(f"built-in signature {signature.name!r} has the uuid {signature.uuid} of {existing.name!r}")
+
+    for other in BUILTIN_SIGNATURES.values():
+        if other.name == signature.name:
+            raise ValueError(f"built-in signature {signature.uuid} has the name {signature.name!r} of {other.uuid}")
+
+    try:
+        canonical = str(uuid.UUID(signature.uuid))
+    except ValueError as e:
+        raise ValueError(f"built-in signature {signature.name!r} has the uuid {signature.uuid!r}, "
+                         f"which is not a uuid") from e
+
+    if canonical != signature.uuid:
+        raise ValueError(f"built-in signature {signature.name!r} has the uuid {signature.uuid!r}, "
+                         f"which is not in lowercase form ({canonical})")
+
+    # no INFO record: integrations register on import, before initialize_logging(), when the root
+    # logger is still at WARNING and an INFO record is never created. `ace signatures list` shows them.
+    BUILTIN_SIGNATURES[signature.uuid] = signature
+    return signature
