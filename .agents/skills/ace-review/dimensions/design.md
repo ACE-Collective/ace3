@@ -36,6 +36,11 @@ Read first: `AGENTS.md` § Engineering values → Keep it lean, § Conventions, 
 - Leads with `check: stale-reference` are doc lines that name a path, function, class or config key the change removes. Report each line that now misleads; a history or migration-tracking doc that names it as removed is fine.
 - A change that alters what a AGENTS.md or skill line says, without removing a name: an agent acts on every such line in every session, so read the lines about the subsystem the change touches.
 
+**One-way doors that could be two-way (fix-first).**
+- Read *Merge danger* in `.agents/skills/pr-description/SKILL.md` for what makes a step one-way in ACE and the restructurings that usually turn one two-way.
+- For each step in the change that a revert would not undo (a delete or purge, a migration that drops or rewrites data, a new persisted shape old code can't read, a renamed persisted name, a config key or API field removed without an alias, an action on a system outside ACE), ask whether one of those restructurings fits within this change. Report each one that does, with the restructuring in `fix` and what it costs (a second PR, a release of overlap) in `risks`.
+- Report nothing for a step that has to stay one-way, or whose restructuring would take a second subsystem or a design change: the lead names it in the report's *Merge danger* line.
+
 **Workarounds of a design flaw (a flaw, see rubric.md, not a finding).**
 - Agents rarely stop to question the design they are given; they bend the new code around it. When the change is awkward, ask whether it is awkward because of ACE. The signs are listed under "Design flaws worked around" in rubric.md.
 - Search the tree for the same workaround elsewhere: a second copy is a strong sign, and makes the case for stopping.
