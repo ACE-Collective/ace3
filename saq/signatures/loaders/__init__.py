@@ -35,7 +35,7 @@ def load_signatures(signature_type: SignatureType, path: str | None = None) -> l
     What path means depends on the type, because each type is laid out the way
     the part of ACE that loads it expects:
 
-        BUILTIN             no path - the signatures are a static table in code
+        BUILTIN             no path - the signatures are a table in code
         YARA                a signature_dir holding one subdirectory per rule set
         HUNT                a single hunt rule directory
         OBSERVABLE_MODIFIER the rules yaml file itself

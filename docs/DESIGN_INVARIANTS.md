@@ -154,6 +154,15 @@ is written there, change the tag to point at it.
 - **Every `data.json` key is optional on read, and a new field defaults when it is absent.**
   Old alerts, and roots transferred from nodes on other versions, go through the same code. See
   `saq/analysis/serialize/root_serializer.py::RootAnalysisSerializer.deserialize`. [docs/ENGINE.md §15]
+- **Loading a root never drops an observable whose stored value its type now rejects.** It is
+  kept as a `DefaultObservable` with its stored type and value, marked `invalid`, and never
+  analyzed, so a stricter type rule stops new values without changing alerts analyzed under the
+  old one. `invalid` is not serialized: each load works it out again, and saving writes back what
+  was loaded. Code that parses observable values without going through `accepts()` can still see
+  such a value. See
+  `saq/analysis/serialize/observable_registry_serializer.py::ObservableRegistrySerializer.deserialize`,
+  `saq/analysis/observable.py::Observable.invalid`, `saq/modules/base_module.py::AnalysisModule.accepts`
+  and `saq/engine/executor.py::AnalysisExecutor._process_observable_exclusions`. [docs/ENGINE.md §15]
 - **`details`, `state` and extensions go through `_JSONEncoder` and come back as plain JSON.**
   Datetimes come back as strings, bytes are decoded lossily, and an unknown type raises at
   save. See `saq/json_encoding.py::_JSONEncoder.default`. [#999]
@@ -818,6 +827,12 @@ is written there, change the tag to point at it.
 
 - **An integration's `python_module` is imported by every process, so it registers only light
   hooks.** Everything for an integration stays under `integrations/<name>/`. [AGENTS.md]
+- **An integration's built-in signatures are registered when its `python_module` is imported,
+  into `BUILTIN_SIGNATURES`, which is changed in place and never rebound, and whose module imports
+  only the standard library.** `saq.analysis.detection_point`, the built-in loader and SVS hold a
+  reference to the dict. Because an import registers only once per process, the suite does not
+  reset it per test; a test restores what it registered. See
+  `saq/signatures/builtin.py::register_builtin_signature`. [docs/INTEGRATIONS.md, #1417]
 - **`create_root_analysis()` gives each root a fresh uuid, and so a storage directory of its
   own, because unit tests do not wipe the data directory between tests.** A test passes `uuid=`
   only to reopen a root it saved. See `tests/saq/helpers.py::create_root_analysis`. [#1130]

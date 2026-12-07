@@ -3,6 +3,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from saq.configuration.config import get_config, get_service_config
+from saq.configuration.schema import ExternalRemediationProbeConfig
+from saq.constants import SERVICE_EXTERNAL_REMEDIATION_CHECK
+from saq.remediation.external.collector import configured_backoff_delays
 from saq.remediation.external.events import (
     events_from_check,
     summarize_alert_checks,
@@ -83,8 +87,7 @@ def test_summarize_alert_checks_per_probe_split(make_check):
 
     footer = summarize_alert_checks(
         [confirmed, pending_a, pending_d],
-        initial_retry_delay_seconds=60,
-        max_retry_delay_seconds=3600,
+        backoff_delays=lambda probe_name: (60, 3600),
     )
 
     by_probe = {e.probe_name: e for e in footer.entries}
@@ -99,6 +102,67 @@ def test_summarize_alert_checks_nothing_pending(make_check):
     assert summarize_alert_checks([]).entries == []
 
     finished = make_check(status=CheckStatus.COMPLETED.value, result=CheckResult.NOT_FOUND.value)
-    footer = summarize_alert_checks([finished])
+    footer = summarize_alert_checks([finished], backoff_delays=lambda probe_name: (60, 3600))
     assert [(e.probe_name, e.pending, e.not_found) for e in footer.entries] == [("fake_probe", 0, 1)]
     assert footer.any_pending is False
+
+
+@pytest.mark.integration
+def test_summarize_alert_checks_projects_each_probes_own_schedule(make_check):
+    """The footer's next attempt is when the daemon will poll: on the row's own probe's delays,
+    and on the error schedule for a row whose last call failed."""
+    updated = datetime(2026, 12, 4, 23, 44, 11, tzinfo=timezone.utc)
+    answered = make_check(probe_name="slow", retry_count=3, update_time=updated)
+    errored = make_check(probe_name="fast", retry_count=3, error_streak=1, update_time=updated)
+    delays = {"slow": (300, 7200), "fast": (15, 7200)}
+
+    footer = summarize_alert_checks([answered, errored], backoff_delays=delays.__getitem__)
+
+    by_probe = {e.probe_name: e for e in footer.entries}
+    assert by_probe["slow"].next_attempt_at == updated + timedelta(seconds=300 * 2 ** 3)
+    assert by_probe["fast"].next_attempt_at == updated + timedelta(seconds=15)
+
+
+@pytest.fixture
+def probe_configs(monkeypatch):
+    """The probe configs get_external_remediation_probe_config resolves, by name."""
+    configs: dict[str, ExternalRemediationProbeConfig] = {}
+
+    def lookup(self, name):
+        if name not in configs:
+            raise ValueError(f"external remediation probe config for {name} not found")
+        return configs[name]
+
+    # pydantic refuses an attribute set on the instance
+    monkeypatch.setattr(type(get_config()), "get_external_remediation_probe_config", lookup)
+    return configs
+
+
+def _probe_config(name: str, initial_delay_seconds: int, max_delay_seconds: int) -> ExternalRemediationProbeConfig:
+    return ExternalRemediationProbeConfig(name=name, observable_type="email_delivery",
+                                          python_module="m", python_class="C",
+                                          initial_delay_seconds=initial_delay_seconds,
+                                          max_delay_seconds=max_delay_seconds)
+
+
+@pytest.mark.integration
+def test_summarize_alert_checks_defaults_to_each_probes_configured_delays(make_check, probe_configs):
+    """The alert page passes no delays, so the footer's next attempt comes from the probe's config."""
+    probe_configs["vendor"] = _probe_config("vendor", 15, 7200)
+    updated = datetime(2026, 12, 4, 23, 44, 11, tzinfo=timezone.utc)
+    pending = make_check(probe_name="vendor", retry_count=3, update_time=updated)
+
+    footer = summarize_alert_checks([pending])
+
+    assert footer.entries[0].next_attempt_at == updated + timedelta(seconds=15 * 2 ** 3)
+
+
+@pytest.mark.integration
+def test_configured_backoff_delays_reads_the_probe_then_the_service(probe_configs):
+    probe_configs["vendor"] = _probe_config("vendor", 15, 7200)
+    service = get_service_config(SERVICE_EXTERNAL_REMEDIATION_CHECK)
+
+    assert configured_backoff_delays("vendor") == (15, 7200)
+    # a probe that is no longer configured gets the service's delays
+    assert configured_backoff_delays("gone") == (service.initial_retry_delay_seconds,
+                                                 service.max_retry_delay_seconds)

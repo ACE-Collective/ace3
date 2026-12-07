@@ -8,7 +8,7 @@ from app.blueprints import analysis
 from saq.constants import REDIRECT_MAP
 from saq.database.model import Comment
 from saq.database.pool import get_db
-from saq.database.util.alert import touch_alerts
+from saq.database.util.alert import add_alert_comment, touch_alerts
 from saq.logging import log_audit
 from saq.search.tasks import submit_index_task
 
@@ -48,19 +48,7 @@ def add_comment():
     log_audit("user %s added comment %s to alerts %s", current_user.username, user_comment, ",".join(uuids),
               auth=current_user_auth(), alert_uuids=uuids)
 
-    for uuid in uuids:
-        comment = Comment(
-            user=current_user,
-            uuid=uuid,
-            comment=user_comment)
-
-        get_db().add(comment)
-
-    touch_alerts(uuids)
-    get_db().commit()
-
-    for uuid in uuids:
-        submit_index_task(uuid)
+    add_alert_comment(uuids, current_user.id, user_comment)
 
     flash("added comment to {0} item{1}".format(len(uuids), "s" if len(uuids) != 1 else ''))
 

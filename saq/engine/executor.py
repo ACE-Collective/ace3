@@ -768,6 +768,16 @@ class AnalysisExecutor:
         if not work_item.observable:
             return ObservableExclusionResult.OK
 
+        # a stored value its type now rejects is kept when the root loads, but never analyzed
+        # (ObservableRegistrySerializer.deserialize)
+        if work_item.observable.invalid:
+            logging.debug("ignoring observable {} with an invalid value".format(work_item.observable))
+            if work_item.dependency:
+                work_item.dependency.set_status_failed("invalid observable value")
+                work_item.dependency.increment_status()
+
+            return ObservableExclusionResult.EXCLUDED
+
         # is this observable globally excluded? matches() compares canonical forms
         # (Observable.normalize_value) and is CIDR-aware for ip/ipv4
         excluded = any(

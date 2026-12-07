@@ -120,6 +120,17 @@ def test_accepts_exclude_all_directive(root):
 
 
 @pytest.mark.unit
+def test_accepts_no_invalid_observable(root):
+    observable = root.add_observable_by_spec(F_TEST, "test")
+    module = _module(root)
+    assert module.accepts(observable)
+
+    # what loading a root sets on an observable whose stored value its type now rejects
+    observable.invalid = True
+    assert not module.accepts(observable)
+
+
+@pytest.mark.unit
 def test_accepts_module_observable_exclusions(root):
     excluded = root.add_observable_by_spec(F_TEST, "excluded")
     other = root.add_observable_by_spec(F_TEST, "other")

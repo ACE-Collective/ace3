@@ -16,6 +16,7 @@ from saq.database.database_observable import get_observable_disposition_history
 from saq.database.model import Alert
 from saq.database.util.alert import ALERT, get_alert_by_uuid
 from saq.environment import get_global_runtime_settings
+from saq.observables.base import DefaultObservable
 from saq.observables.file import FileObservable
 from saq.observables.generator import create_observable
 from saq.util.hashing import EMPTY_CONTENT_MD5, EMPTY_CONTENT_SHA1, EMPTY_CONTENT_SHA256
@@ -469,10 +470,9 @@ class HashObservableAnalysis(Analysis):
     (F_SHA256, '90645b5c3c279e2c40649c72915575ca98c1f73a53fe3bdbf9d0b991dfc03924', EMPTY_CONTENT_SHA256),
 ])
 @pytest.mark.unit
-def test_load_root_with_hash_observable_rejected_after_the_fact(tmpdir, caplog, o_type, valid_value, empty_content_hash):
-    """An alert saved before the hash types started refusing the hash of empty content must
-    still load and save. The offending observable is dropped with a warning; everything else
-    in the tree survives and the tree stays internally consistent."""
+def test_load_root_keeps_an_observable_its_type_now_rejects(tmpdir, caplog, o_type, valid_value, empty_content_hash):
+    """An alert saved before the hash types started refusing the hash of empty content loads with
+    that observable kept as stored and marked invalid, and saves back unchanged (#1415)."""
 
     root = create_root_analysis()
     root.initialize_storage()
@@ -488,6 +488,7 @@ def test_load_root_with_hash_observable_rejected_after_the_fact(tmpdir, caplog, 
     hash_observable = root.add_observable_by_spec(o_type, valid_value)
     hash_observable.add_tag('hash_tag')
     hash_observable.add_directive('test_directive')
+    hash_observable.add_detection_point('hash detection')
     hash_observable.add_link(file_observable)
     hash_observable.add_relationship(R_IS_HASH_OF, file_observable)
 
@@ -507,40 +508,46 @@ def test_load_root_with_hash_observable_rejected_after_the_fact(tmpdir, caplog, 
     with open(root.json_path, 'w') as fp:
         json.dump(stored, fp)
 
+    def assert_kept(loaded: RootAnalysis):
+        kept = loaded.get_observable(hash_observable.uuid)
+        assert type(kept) is DefaultObservable
+        assert kept.invalid
+        assert (kept.type, kept.value) == (o_type, empty_content_hash)
+        assert kept.has_tag('hash_tag')
+        assert kept.has_directive('test_directive')
+        assert kept.has_detection_points()
+        assert kept.get_relationship_by_type(R_IS_HASH_OF).target is loaded.get_observable(file_observable.uuid)
+        kept_analysis = [a for a in kept.all_analysis if isinstance(a, HashObservableAnalysis)]
+        assert len(kept_analysis) == 1
+        assert [o.uuid for o in kept_analysis[0].observables] == [generated.uuid]
+        # only the observable its type rejects is marked
+        assert not loaded.get_observable(survivor.uuid).invalid
+        assert not loaded.get_observable(file_observable.uuid).invalid
+        assert validate_tree_integrity(loaded) == []
+
     caplog.clear()
-    reloaded = load_root(get_storage_dir(root.uuid))
+    with caplog.at_level(logging.WARNING):
+        reloaded = load_root(get_storage_dir(root.uuid))
 
-    # the load does not fail
-    assert reloaded is not None
-    assert f"invalid observable type {o_type}" in caplog.text
+    assert_kept(reloaded)
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and hash_observable.uuid in r.getMessage()]
+    assert len(warnings) == 1
+    assert o_type in warnings[0].getMessage()
+    assert empty_content_hash in warnings[0].getMessage()
+    assert root.uuid in warnings[0].getMessage()
+    assert (warnings[0].observable_uuid, warnings[0].observable_type, warnings[0].observable_value, warnings[0].root_uuid) == \
+           (hash_observable.uuid, o_type, empty_content_hash, root.uuid)
+    assert "missing observable" not in caplog.text
 
-    # the observable that is no longer valid is gone, along with the analysis under it
-    assert reloaded.get_observable(hash_observable.uuid) is None
-    assert reloaded.find_observable(lambda o: o.type == o_type) is None
-    assert not [a for a in reloaded.all_analysis if isinstance(a, HashObservableAnalysis)]
-
-    # everything else survived, including the file the dropped hash pointed at
-    assert reloaded.get_observable(file_observable.uuid) is not None
-    assert reloaded.get_observable(survivor.uuid).has_tag('survivor_tag')
-
-    # the observable the dropped analysis generated stays in the registry as an orphan.
-    # this is how ACE has always handled an observable that fails to load, for every type
-    assert reloaded.get_observable(generated.uuid) is not None
-
-    # nothing is left pointing at the observable that went away
-    assert validate_tree_integrity(reloaded) == []
-
-    # and the save does not fail either
     assert reloaded.save()
 
-    caplog.clear()
-    reloaded_again = load_root(get_storage_dir(root.uuid))
+    # the save writes back what was loaded: the same value, and no new key
+    with open(root.json_path, 'r') as fp:
+        saved = json.load(fp)
 
-    # the bad value is off disk now, so the second load is clean
-    assert reloaded_again is not None
-    assert "invalid observable type" not in caplog.text
-    assert sorted(o.uuid for o in reloaded_again.all_observables) == \
-           sorted(o.uuid for o in reloaded.all_observables)
+    assert saved[KEY_OBSERVABLE_STORE][hash_observable.uuid] == stored[KEY_OBSERVABLE_STORE][hash_observable.uuid]
+
+    assert_kept(load_root(get_storage_dir(root.uuid)))
 
 
 @pytest.mark.unit

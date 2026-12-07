@@ -21,6 +21,7 @@ from saq.database.model import Alert, Comment, Observable, ObservableMapping, Us
 from saq.database.pool import get_db, get_db_connection
 from saq.database.util.alert import (
     ALERT,
+    add_alert_comment,
     AlertFrozen,
     AlertOwner,
     OwnershipCheck,
@@ -899,6 +900,48 @@ def test_touch_alerts_rotates_version():
 
     # a no-op with an empty list
     touch_alerts([])
+
+
+@pytest.mark.integration
+def test_add_alert_comment(monkeypatch):
+    """The comment lands on every alert, normalized, each alert's version rotates, and each alert is
+    queued for indexing only once the comments are committed, so the indexer reads them."""
+    user = add_user("testuser_add_comment", "testuser_add_comment@test.com", "Test User", "password123")
+    alert_1 = insert_alert()
+    alert_2 = insert_alert()
+    before_1, before_2 = alert_1.version, alert_2.version
+
+    indexed = {}
+
+    def committed_comments(alert_uuid: str) -> list:
+        with get_db_connection() as db:
+            c = db.cursor()
+            c.execute("SELECT user_id, comment FROM comments WHERE uuid = %s", (alert_uuid,))
+            return [tuple(row) for row in c.fetchall()]
+
+    def submit_index_task(alert_uuid: str) -> bool:
+        indexed[alert_uuid] = committed_comments(alert_uuid)
+        return True
+
+    monkeypatch.setattr("saq.database.util.alert.submit_index_task", submit_index_task)
+
+    add_alert_comment([alert_1.uuid, alert_2.uuid], user.id, "  first line\r\nsecond line\r\n")
+
+    expected = [(user.id, "first line\nsecond line")]
+    assert indexed == {alert_1.uuid: expected, alert_2.uuid: expected}
+    assert _db_version(alert_1.uuid) != before_1
+    assert _db_version(alert_2.uuid) != before_2
+
+
+@pytest.mark.integration
+def test_add_alert_comment_no_alerts(monkeypatch):
+    """No alerts is a no-op: nothing is written and nothing is queued."""
+    monkeypatch.setattr("saq.database.util.alert.submit_index_task", lambda alert_uuid: pytest.fail("indexed"))
+    count = get_db().query(Comment).count()
+
+    add_alert_comment([], 1, "nothing")
+
+    assert get_db().query(Comment).count() == count
 
 
 @pytest.mark.integration

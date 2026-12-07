@@ -30,15 +30,19 @@ def persist_probe_outcome(
     *,
     retry_count: int,
     max_retries: int,
+    error_streak: int = 0,
     now: Optional[datetime] = None,
     lock: Optional[str] = None,
 ) -> bool:
     """Apply a single probe attempt's outcome to the check row and append a
     history entry.
 
-    ``retry_count`` is the row's attempt count BEFORE this attempt. The
-    function bumps it by one when writing back. ``lock`` is the caller's lock on the row, None for
-    a caller that holds none. Returns whether the row was written.
+    ``retry_count`` (answered attempts) and ``error_streak`` (transient errors since the last
+    answer) are the row's values BEFORE this attempt. An answer bumps ``retry_count`` and ends
+    the streak; a transient error only lengthens the streak, so it moves the row neither along its
+    backoff nor toward ``max_retries`` (see ``collector.retry_delay_seconds``). ``max_retries``
+    errors in a row end the check ERROR. ``lock`` is the caller's lock on the row, None for a
+    caller that holds none. Returns whether the row was written.
     """
     if now is None:
         now = datetime.now(UTC)
@@ -49,6 +53,7 @@ def persist_probe_outcome(
         return release_check(check_id, outcome.message, lock=lock)
 
     next_retry_count = retry_count + 1
+    next_error_streak = 0
 
     new_status: str
     new_result: Optional[str]
@@ -79,9 +84,12 @@ def persist_probe_outcome(
         new_result = CheckResult.ERROR.value
     else:  # TRANSIENT_ERROR
         last_error = outcome.transient_error
-        if next_retry_count >= max_retries:
+        next_retry_count = retry_count
+        next_error_streak = error_streak + 1
+        if next_error_streak >= max_retries:
             new_status = CheckStatus.COMPLETED.value
             new_result = CheckResult.ERROR.value
+            result_message = f"{next_error_streak} transient errors in a row"
         else:
             new_status = CheckStatus.NEW.value
             new_result = None
@@ -94,6 +102,7 @@ def persist_probe_outcome(
         result_message=result_message,
         update_time=now,
         retry_count=next_retry_count,
+        error_streak=next_error_streak,
     )
     if events_json is not None:
         update_values["events_json"] = events_json

@@ -100,7 +100,8 @@ class RootAnalysisSerializer:
         
         # Load observable store first before we load Observable references
         if KEY_OBSERVABLE_STORE in value:
-            root_analysis.analysis_tree_manager.deserialize_observable_registry(value[KEY_OBSERVABLE_STORE])
+            root_analysis.analysis_tree_manager.deserialize_observable_registry(
+                value[KEY_OBSERVABLE_STORE], root_uuid=value.get(KEY_UUID))
         
         # Set base analysis properties
         Analysis.json.fset(root_analysis, value)

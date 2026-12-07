@@ -45,9 +45,6 @@ def normalize_phone_number(value: str) -> Optional[str]:
 
 
 class PhoneNumberObservable(Observable):
-    # an alert saved before phone_number was normalized holds numbers as matched, and they are its record
-    keep_rejected_stored_value = True
-
     def __init__(self, *args, **kwargs):
         super().__init__(F_PHONE_NUMBER, *args, **kwargs)
 

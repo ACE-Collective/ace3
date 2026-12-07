@@ -126,8 +126,9 @@ def _observable_modifier_locations() -> list[SignatureLocation]:
 
 
 def _builtin_locations() -> list[SignatureLocation]:
-    """built-in signatures are a static table in saq/signatures/builtin.py, not
-    something loaded from disk, so they have no location."""
+    """built-in signatures are a table in saq/signatures/builtin.py that
+    integrations add to from code, not something loaded from disk, so they have
+    no location."""
     return []
 
 

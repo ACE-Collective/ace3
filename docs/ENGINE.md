@@ -1437,6 +1437,12 @@ these, and none is checked:
   field only when its key is present, and a new field takes its default when it is absent. Old
   alerts and roots transferred from a node on another version are read by the same code, so a
   new key is never required.
+- **An observable is never dropped on load.** When its type now rejects its stored value (a
+  rule made stricter after the root was saved), `ObservableRegistrySerializer.deserialize` keeps
+  it as a `DefaultObservable` with the stored type and value, sets `invalid`, and logs a WARNING.
+  `accepts()` and `_process_observable_exclusions` refuse an invalid observable, so nothing
+  analyzes it, and a delayed analysis on it is released like one its module no longer accepts.
+  `invalid` is not a `data.json` key: the save writes back the stored value unchanged.
 - **Every Analysis class can be constructed with no arguments.** Loading calls `Class()` for
   each serialized analysis (`load_analysis_from_module_path`) and then sets its state.
 - **Names are persisted.** An Analysis is stored under its `MODULE_PATH`

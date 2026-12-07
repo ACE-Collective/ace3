@@ -113,9 +113,11 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
             context=work.context,
         )
 
+        # retry_count counts only answers, so through an outage the attempt number stands still
+        errors = f", {work.error_streak} error(s) in a row" if work.error_streak else ""
         logging.info(
             f"STARTED probing {self.probe.name} for {work.observable_type} "
-            f"{work.observable_value} (attempt {work.retry_count + 1}/{work.max_retries})"
+            f"{work.observable_value} (attempt {work.retry_count + 1}/{work.max_retries}{errors})"
         )
 
         try:
@@ -132,6 +134,7 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
             outcome,
             retry_count=work.retry_count,
             max_retries=work.max_retries,
+            error_streak=work.error_streak,
             now=now,
             lock=work.lock,
         )
@@ -157,10 +160,20 @@ class ExternalRemediationCheckWorker(QueueWorker[CheckWorkItem]):
                 f"PENDING {self.probe.name} {work.observable_type} {work.observable_value} "
                 f"(attempt {work.retry_count + 1}/{work.max_retries}): {outcome.message}"
             )
+        elif kind is ProbeOutcomeKind.TRANSIENT_ERROR:
+            error_streak = work.error_streak + 1
+            # persist_probe_outcome ends the check ERROR on the same count
+            giving_up = ", giving up: the check ends ERROR" if error_streak >= work.max_retries else ""
+            logging.warning(
+                f"ERROR {self.probe.name} {work.observable_type} {work.observable_value} "
+                f"({error_streak}/{work.max_retries} errors in a row{giving_up}): {outcome.transient_error}",
+                extra={"probe_name": self.probe.name, "error_streak": error_streak,
+                       "check_id": work.id, "alert_uuid": work.alert_uuid},
+            )
         else:
             logging.warning(
                 f"ERROR {self.probe.name} {work.observable_type} {work.observable_value}: "
-                f"{outcome.transient_error or outcome.permanent_error}"
+                f"{outcome.permanent_error}"
             )
 
     def _wait_out_rate_limit_pause(self, work: CheckWorkItem) -> bool:

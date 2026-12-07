@@ -28,6 +28,7 @@ def _work_item_from(check, max_retries=3, context=None):
         observable_value=check.observable_value,
         alert_uuid=check.alert_uuid,
         retry_count=check.retry_count,
+        error_streak=check.error_streak,
         max_retries=max_retries,
         deadline=check.deadline,
         context=context,
@@ -106,25 +107,55 @@ def test_worker_pending_exhausts_retries_and_terminates(make_check):
 
 
 @pytest.mark.integration
-def test_worker_transient_error_retries_then_terminates(make_check):
+def test_worker_transient_error_counts_an_error_not_an_attempt(make_check, caplog):
+    """A failed call is not an answer: it leaves the answered attempts, and with them the row's
+    place on its backoff, where they were."""
     probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(transient_error="boom"))
     worker = ExternalRemediationCheckWorker(probe)
 
-    # First attempt: still below max_retries, row goes back to NEW.
-    check = make_check(retry_count=0, max_retries=2)
-    worker.process(_work_item_from(check, max_retries=2))
+    check = make_check(retry_count=3, max_retries=40, **COLLECTED)
+    with caplog.at_level(logging.WARNING):
+        worker.process(_work_item_from(check, max_retries=40))
     db = get_db()
     db.refresh(check)
-    assert check.status == CheckStatus.NEW.value
-    assert check.last_error == "boom"
-    assert check.retry_count == 1
+    assert (check.status, check.last_error) == (CheckStatus.NEW.value, "boom")
+    assert (check.retry_count, check.error_streak) == (3, 1)
+    [record] = [r for r in caplog.records if "errors in a row" in r.getMessage()]
+    assert "(1/40 errors in a row)" in record.getMessage()
 
-    # Second attempt: retry_count becomes 2, hits max_retries -> COMPLETED+ERROR.
-    worker.process(_work_item_from(check, max_retries=2))
+
+@pytest.mark.integration
+def test_worker_answer_after_errors_ends_the_streak(make_check):
+    probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(pending=True))
+    worker = ExternalRemediationCheckWorker(probe)
+
+    check = make_check(retry_count=3, error_streak=4, max_retries=40, **COLLECTED)
+    worker.process(_work_item_from(check, max_retries=40))
+    db = get_db()
     db.refresh(check)
-    assert check.status == CheckStatus.COMPLETED.value
-    assert check.result == CheckResult.ERROR.value
-    assert check.retry_count == 2
+    assert (check.status, check.retry_count, check.error_streak) == (CheckStatus.NEW.value, 4, 0)
+
+
+@pytest.mark.integration
+def test_worker_transient_errors_terminate_after_max_retries_in_a_row(make_check, caplog):
+    probe = FakeProbe(outcome_factory=lambda t: ProbeOutcome(transient_error="boom"))
+    worker = ExternalRemediationCheckWorker(probe)
+
+    # the 2nd error in a row of a row allowed 2 ends it, however many answers it had
+    check = make_check(retry_count=5, error_streak=1, max_retries=2, **COLLECTED)
+    with caplog.at_level(logging.INFO):
+        worker.process(_work_item_from(check, max_retries=2))
+    db = get_db()
+    db.refresh(check)
+    assert (check.status, check.result) == (CheckStatus.COMPLETED.value, CheckResult.ERROR.value)
+    assert (check.retry_count, check.error_streak) == (5, 2)
+    assert check.result_message == "2 transient errors in a row"
+    # the attempt says how many errors came before it, and the last one says the check is over
+    assert any(r.getMessage().startswith("STARTED") and "1 error(s) in a row" in r.getMessage()
+               for r in caplog.records)
+    [record] = [r for r in caplog.records if "errors in a row" in r.getMessage()]
+    assert "(2/2 errors in a row, giving up: the check ends ERROR)" in record.getMessage()
+    assert (record.check_id, record.alert_uuid, record.error_streak) == (check.id, check.alert_uuid, 2)
 
 
 @pytest.mark.integration

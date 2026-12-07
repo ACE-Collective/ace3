@@ -448,6 +448,7 @@ def test_unparseable_stored_phone_number_is_kept(caplog, stored_value):
     assert kept is not None
     assert kept.type == F_PHONE_NUMBER
     assert kept.value == stored_value
+    assert kept.invalid
     assert kept.has_tag('callback')
     assert kept.has_detection_points()
     assert root.uuid in caplog.text and observable.uuid in caplog.text

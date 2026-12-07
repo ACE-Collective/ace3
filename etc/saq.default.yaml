@@ -2732,8 +2732,11 @@ service_external_remediation_check:
   # How long a row may stay locked by a worker before another worker is
   # allowed to claim it. Should comfortably exceed your slowest probe call.
   lock_timeout_seconds: 300
-  # Per-row exponential backoff between PENDING / transient-error attempts.
-  # delay = min(max_retry_delay_seconds, initial_retry_delay_seconds * 2^retry_count)
+  # Fallback per-row backoff, for a probe that gives no delays of its own. Each
+  # external_remediation_probe_* block's initial_delay_seconds / max_delay_seconds
+  # normally govern its rows: the delay doubles with each answered attempt, and
+  # a transient error is retried at the initial delay, doubling with each
+  # further error in a row.
   initial_retry_delay_seconds: 60
   max_retry_delay_seconds: 3600
   # If true, periodically cancel in-flight checks for alerts that have been

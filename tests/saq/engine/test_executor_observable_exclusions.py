@@ -202,6 +202,44 @@ def test_exclude_all_directive_is_excluded(tmp_path):
 
 
 @pytest.mark.unit
+def test_invalid_observable_is_excluded(tmp_path):
+    """An observable whose stored value its type now rejects is loaded as invalid and never analyzed."""
+    executor = _make_executor({})
+    work_item = _make_work_item(tmp_path, F_FQDN, "google.com")
+    assert (
+        executor._process_observable_exclusions(work_item)
+        == ObservableExclusionResult.OK
+    )
+
+    work_item.observable.invalid = True
+    assert (
+        executor._process_observable_exclusions(work_item)
+        == ObservableExclusionResult.EXCLUDED
+    )
+
+
+@pytest.mark.unit
+def test_invalid_observable_fails_waiting_dependency(tmp_path):
+    root = RootAnalysis(storage_dir=str(tmp_path))
+    source = root.add_observable_by_spec(F_FQDN, "example.com")
+    target = root.add_observable_by_spec(F_FQDN, "google.com")
+    target.invalid = True
+    dependency = root.add_dependency(source, BasicTestAnalysis, None, target, BasicTestAnalysis, None)
+    assert dependency.ready
+
+    executor = _make_executor({})
+    work_item = WorkTarget(observable=target, dependency=dependency)
+
+    assert (
+        executor._process_observable_exclusions(work_item)
+        == ObservableExclusionResult.EXCLUDED
+    )
+    assert dependency.failed
+    assert dependency.failure_reason == "invalid observable value"
+    assert dependency not in root.active_dependencies
+
+
+@pytest.mark.unit
 def test_work_item_without_observable(tmp_path):
     executor = _make_executor({F_FQDN: ["google.com"]})
 

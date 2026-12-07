@@ -67,6 +67,16 @@ def test_importing_saq_imports_nothing_else():
                "assert not loaded, loaded\n")
 
 
+def test_builtin_signatures_import_no_other_saq_module():
+    # saq.analysis.detection_point imports it, and integrations register their signatures through it
+    # from their python_module, which every process imports before its configuration is used
+    run_python("import sys\n"
+               "import saq.signatures.builtin\n"
+               "loaded = sorted(name for name in sys.modules if name.startswith('saq.') and name not in "
+               "('saq.lazy_exports', 'saq.signatures', 'saq.signatures.builtin'))\n"
+               "assert not loaded, loaded\n")
+
+
 def test_saq_exports_load_on_first_use():
     # integrations import these from saq (integrations.example does)
     run_python("import sys\n"
