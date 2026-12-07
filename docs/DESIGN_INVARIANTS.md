@@ -818,6 +818,12 @@ is written there, change the tag to point at it.
 
 - **An integration's `python_module` is imported by every process, so it registers only light
   hooks.** Everything for an integration stays under `integrations/<name>/`. [AGENTS.md]
+- **An integration's built-in signatures are registered when its `python_module` is imported,
+  into `BUILTIN_SIGNATURES`, which is changed in place and never rebound, and whose module imports
+  only the standard library.** `saq.analysis.detection_point`, the built-in loader and SVS hold a
+  reference to the dict. Because an import registers only once per process, the suite does not
+  reset it per test; a test restores what it registered. See
+  `saq/signatures/builtin.py::register_builtin_signature`. [docs/INTEGRATIONS.md, #1417]
 - **`create_root_analysis()` gives each root a fresh uuid, and so a storage directory of its
   own, because unit tests do not wipe the data directory between tests.** A test passes `uuid=`
   only to reopen a root it saved. See `tests/saq/helpers.py::create_root_analysis`. [#1130]

@@ -97,6 +97,7 @@ Follow these steps to bulid a new integration.
 1. Create an `etc` directory and put your configuration files in here.
 1. (optional) Put executables in `etc/cron/hourly`, `etc/cron/daily` or `etc/cron/weekly` to run them on that schedule alongside ACE's own maintenance tasks, one file per task. See `docs/CRON.md`.
 1. (optional) Add correlation hunt query sources or command types. See [Extending correlation hunts](#extending-correlation-hunts).
+1. (optional) Register a signature for each detection your own code raises. See [Attributing your detections](#attributing-your-detections).
 1. (optional) Add an alert router that decides which queue an alert goes to. See [Routing alerts](#routing-alerts).
 1. (optional) Add GUI pages. See [Adding GUI pages](#adding-gui-pages).
 1. (optional) Add API routes for your pages and actions to call. See [Adding API routes](#adding-api-routes).
@@ -333,6 +334,39 @@ Checklist:
 
 `integrations.example/example/src/example/correlation.py` (`example_echo`) is a minimal working
 example.
+
+## Attributing your detections
+
+Every detection point names the signature that raised it. A YARA rule, a hunt or an observable
+modifier rule has its own uuid; detection logic written in code, ACE's or yours, uses a *built-in*
+signature. Register one for each kind of detection your code raises, in the module that defines it:
+
+```python
+# src/vendor/signatures.py, imported by the package your python_module names
+from saq.signatures.builtin import BuiltinSignature, register_builtin_signature
+
+VENDOR_BEACON = register_builtin_signature(
+    BuiltinSignature("vendor_beacon", "<python3 -m uuid>", "host beaconed to a known C2"))
+```
+
+```python
+observable.add_detection_point("beacon to known C2", signature_uuid=VENDOR_BEACON.uuid)
+```
+
+A registered signature is a built-in like ACE's own: its detections get the `builtin` family,
+`ace signatures` lists it, and the signature tuning queue and SVS show it by name. A uuid ACE
+doesn't know shows up there as an unknown signature.
+
+- **Import it from your `python_module`.** Every process imports that package, so every process
+  knows the signature, including the GUI and the API that only read your alerts. Registering it
+  where it is defined means no detection can carry the uuid before it is registered.
+- **The uuid and the name are permanent.** Stored detections are matched to their signature by the
+  uuid string, so generate it once with `python3 -m uuid` and never change it. A uuid or name
+  another signature has, or a uuid that is not lowercase, raises `ValueError`.
+- **A disabled integration's signatures are not registered**, because its `python_module` is not
+  imported. Its stored detections keep their `builtin` family but are not named.
+- **Tests.** Registration is process state. A test that registers a signature of its own restores
+  `BUILTIN_SIGNATURES` afterwards, as `tests/saq/signatures/test_builtin.py` does.
 
 ## Adding alert automation triggers and actions
 
