@@ -3,7 +3,6 @@ from typing import Optional
 
 from saq.analysis.observable_registry import ObservableRegistry
 from saq.analysis.serialize.observable_serializer import KEY_TYPE, KEY_VALUE
-from saq.observables.base import DefaultObservable
 
 
 class ObservableRegistrySerializer:
@@ -39,6 +38,8 @@ class ObservableRegistrySerializer:
         Returns:
             ObservableRegistry instance with loaded observables
         """
+        # local: light services import the analysis tree but must not load the observable classes (tests/saq/test_imports.py)
+        from saq.observables.base import DefaultObservable
         from saq.observables.generator import create_observable_from_dict
 
         registry.clear()
