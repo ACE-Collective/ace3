@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project (tries to) adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.153] - 2026-12-07
+
+- [Load DefaultObservable on first use in the observable registry serializer](https://github.com/ACE-Collective/ace3/pull/1425)
+- [Link to view and download the target file from the Yara scan results](https://github.com/ACE-Collective/ace3/pull/1424)
+- [Keep an observable on load when its type now rejects the stored value](https://github.com/ACE-Collective/ace3/pull/1420)
+- [Let integrations register built-in signatures for their own detections](https://github.com/ACE-Collective/ace3/pull/1419)
+- [Add add_alert_comment() and use it for every ORM comment writer](https://github.com/ACE-Collective/ace3/pull/1418)
+- [Close lure URL scoring gaps found in the lure review](https://github.com/ACE-Collective/ace3/pull/1410)
+- [Normalize phone_number observables to E.164](https://github.com/ACE-Collective/ace3/pull/1402)
+
 ## [3.0.152] - 2026-12-04
 
 - [Let an integration filter its dependencies' warnings for the whole test run](https://github.com/ACE-Collective/ace3/pull/1411)
