@@ -18,15 +18,13 @@ from saq.alert_automation.rules import (
 from saq.analysis.observable import Observable
 from saq.configuration.config import get_config
 from saq.constants import DISPOSITION_OPEN, F_EMAIL_DELIVERY, parse_email_delivery
-from saq.database.model import Comment, normalize_comment
-from saq.database.pool import get_db
-from saq.database.util.alert import get_alert_by_uuid, set_dispositions, touch_alerts
+from saq.database.model import normalize_comment
+from saq.database.util.alert import add_alert_comment, get_alert_by_uuid, set_dispositions
 from saq.email import normalize_message_id
 from saq.observables.type_hierarchy import get_type_hierarchy
 from saq.remediation.database import removal_covers
 from saq.remediation.target import RemediationTarget, get_observable_remediation_targets
 from saq.remediation.types import RemediationAction
-from saq.search.tasks import submit_index_task
 
 
 class DispositionActionConfig(ActionConfig):
@@ -168,10 +166,6 @@ class CommentAction(AlertAutomationAction):
     def run(self, context: ActionContext) -> ActionOutcome:
         comment = normalize_comment(context.render(self.config.comment))
         if not context.dry_run:
-            get_db().add(Comment(user_id=get_config().global_settings.automation_user_id, uuid=context.alert_uuid,
-                                 comment=comment))
-            touch_alerts([context.alert_uuid])
-            get_db().commit()
-            submit_index_task(context.alert_uuid)
+            add_alert_comment([context.alert_uuid], get_config().global_settings.automation_user_id, comment)
 
         return ActionOutcome(ActionStatus.DONE, {"comment": comment})

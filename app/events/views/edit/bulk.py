@@ -11,20 +11,18 @@ from saq.constants import (
     DISPOSITION_REVIEW_CORRECT,
     DISPOSITION_REVIEW_INCORRECT,
 )
-from saq.database.model import Comment
 from saq.database.pool import get_db
 from saq.database.util.alert import (
+    add_alert_comment,
     describe_frozen,
     describe_skipped,
     set_disposition_reviews,
     set_dispositions,
-    touch_alerts,
 )
 from saq.database.util.locking import acquire_lock, release_lock
 from saq.disposition import is_selectable_disposition
 from saq.logging import log_audit
 from saq.gui.alert import GUIAlert
-from saq.search.tasks import submit_index_task
 
 
 def _parse_bulk_request() -> tuple[str | None, list[str]]:
@@ -149,14 +147,7 @@ def bulk_add_comment():
     log_audit("user %s added comment %s to alerts %s", current_user.username, user_comment, ",".join(alert_uuids),
               auth=current_user_auth(), alert_uuids=alert_uuids)
 
-    for uuid in alert_uuids:
-        get_db().add(Comment(user=current_user, uuid=uuid, comment=user_comment))
-
-    touch_alerts(alert_uuids)
-    get_db().commit()
-
-    for uuid in alert_uuids:
-        submit_index_task(uuid)
+    add_alert_comment(alert_uuids, current_user.id, user_comment)
 
     flash("added comment to {0} alert{1}".format(len(alert_uuids), "s" if len(alert_uuids) != 1 else ''))
     return redirection
