@@ -90,6 +90,7 @@ async def execute_query(
         limit=body.limit,
         timeout_seconds=effective_timeout,
         extras=body.extras,
+        user=auth.auth_name,
     )
 
     try:
