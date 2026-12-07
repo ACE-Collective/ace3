@@ -392,6 +392,18 @@ def test_phone_number_observable_international(value):
     assert root.add_observable_by_spec(F_PHONE_NUMBER, value).value == '+442079460958'
 
 @pytest.mark.unit
+@pytest.mark.parametrize('value, expected', [
+    ('２０２-５５５-０１４３', '+12025550143'),  # fullwidth, no +
+    ('+\U0001d7cf \U0001d7d0\U0001d7ce\U0001d7d0 \U0001d7d3\U0001d7d3\U0001d7d3 \U0001d7ce\U0001d7cf\U0001d7d2\U0001d7d1', '+12025550143'),  # mathematical bold
+    ('+４４ ２０ ７９４６ ０９５８', '+442079460958'),  # fullwidth
+    ('+٤٤ ٢٠ ٧٩٤٦ ٠٩٥٨', '+442079460958'),  # Arabic-Indic
+], ids=['fullwidth-nanp', 'math-bold-nanp', 'fullwidth-intl', 'arabic-indic-intl'])
+def test_phone_number_observable_lookalike_digits(value, expected):
+    # lures write the number in lookalike digits to slip past text filters; it is still the same number
+    root = create_root_analysis()
+    assert root.add_observable_by_spec(F_PHONE_NUMBER, value).value == expected
+
+@pytest.mark.unit
 @pytest.mark.parametrize('value', ['+44123456', '+441234567890123'])
 def test_phone_number_observable_international_length_bounds(value):
     root = create_root_analysis()

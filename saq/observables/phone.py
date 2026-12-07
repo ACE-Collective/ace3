@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from typing import Optional
 
 from saq.analysis.observable import Observable
@@ -19,7 +20,8 @@ def normalize_phone_number(value: str) -> Optional[str]:
     Lures write one callback number many ways (+ 1 202 555 0143, (202)555-0143, 1-202-555-0143), and the
     same number must be the same observable across alerts. A number without a + is taken as NANP. A +
     with a country code other than 1 gets only a length check."""
-    value = value.strip()
+    # lookalike digits (fullwidth, mathematical, other scripts) match \d but not the ASCII checks below
+    value = ''.join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in value).strip()
     if not RE_PHONE_CHARS.match(value):
         return None
 
