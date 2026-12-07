@@ -38,6 +38,9 @@ class AIQueryRequest:
     limit: int | None = None            # None -> backend default_limit
     timeout_seconds: int | None = None  # None -> backend default_query_timeout
     extras: dict[str, Any] = field(default_factory=dict)
+    # the caller's name (the user, or the config key), for a backend that logs each call it makes
+    # upstream; the API's audit line records the query, not the calls a backend turns it into
+    user: str | None = None
 
 
 @dataclass

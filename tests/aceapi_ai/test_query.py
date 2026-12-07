@@ -5,6 +5,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tests.aceapi_ai.conftest import get_app
+
 pytestmark = pytest.mark.integration
 
 
@@ -46,6 +48,12 @@ class TestQueryContract:
         assert data["meta"] == {"fake": True}
         # the window actually covered is echoed back
         assert data["window_start"] is not None and data["window_end"] is not None
+
+    @pytest.mark.asyncio
+    async def test_backend_is_told_the_caller(self, client):
+        response = await client.post("/query/fake", json=query_body())
+        assert response.status_code == 200
+        assert get_app().state.backend_registry["fake"].last_request.user == "unittest"
 
     @pytest.mark.asyncio
     async def test_truncation_is_loud(self, client):
