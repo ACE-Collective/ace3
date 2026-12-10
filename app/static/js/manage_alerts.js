@@ -321,6 +321,11 @@ $(document).ready(function() {
             submit: document.getElementById("btn-disposition"),
             on_deselect: deselect_alerts,
         });
+        // Save and Remediate only when a checked alert has email to remediate (data-remediable)
+        $("#btn-disposition-and-remediate").toggle(get_all_checked_alerts().some(function(uuid) {
+            const row = document.getElementById("alert_row_" + uuid);
+            return row !== null && row.dataset.remediable === "1";
+        }));
     });
 
     // Triggered when the modal is shown
@@ -440,33 +445,7 @@ $(document).ready(function() {
             alert("You must select one or more alerts to disposition.");
             return;
         }
-        disposition = $("input[name='disposition']:checked").val();
-        comment = $("textarea[name='comment']").val();
-        (function() {
-            const params = new URLSearchParams({
-                alert_uuids: all_alert_uuids.join(','),
-                disposition: disposition,
-                disposition_comment: comment
-            });
-            fetch('set_disposition', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-                body: params,
-                credentials: 'same-origin'
-            })
-            .then(function(resp) {
-                if (!resp.ok) {
-                    return resp.text().then(function(t){ throw new Error(t || resp.statusText); });
-                }
-                return resp.text();
-            })
-            .then(function(){
-                show_remediation_targets(get_all_checked_alerts());
-            })
-            .catch(function(err){
-                alert('Failed to set disposition: ' + err.message);
-            });
-        })();
+        disposition_and_remediate(all_alert_uuids, {alert_uuids: all_alert_uuids.join(",")});
     });
 
     $("#btn-realHours").click(function(e) {

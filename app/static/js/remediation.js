@@ -102,6 +102,42 @@ function show_remediation_targets(alert_uuids) {
     });
 }
 
+// Save and Remediate in the disposition dialog: posts the dialog's form as Save does (comment,
+// take_owned, detection verdicts, signature tuning) plus extra_fields, then offers the alerts'
+// remediation targets. The redirect is not followed, so the server's flashed messages are left
+// for the reload that follows once the remediation dialogs close.
+function disposition_and_remediate(alert_uuids, extra_fields) {
+    const form = document.getElementById("disposition-form");
+    const data = new URLSearchParams(new FormData(form));
+    if (!data.get("disposition")) {
+        alert("You must select a disposition.");
+        return;
+    }
+
+    Object.entries(extra_fields || {}).forEach(function([name, value]) { data.set(name, value); });
+
+    fetch(form.action, {method: "POST", body: data, credentials: "same-origin", redirect: "manual"})
+    .then(function(resp) {
+        if (resp.type !== "opaqueredirect" && !resp.ok) {
+            return resp.text().then(function(t) { throw new Error(t || resp.statusText); });
+        }
+
+        let queued = false;
+        $('#remediation-modal').one('show.bs.modal', function() { queued = true; });
+        $('#remediation-selection-modal').one('hidden.bs.modal', function() {
+            if (queued) {
+                $('#remediation-modal').one('hidden.bs.modal', function() { window.location.reload(); });
+            } else {
+                window.location.reload();
+            }
+        });
+        show_remediation_targets(alert_uuids);
+    })
+    .catch(function(err) {
+        alert('Failed to set disposition: ' + err.message);
+    });
+}
+
 // closes the selection, opens the result dialog with a progress message, and returns the targets
 // ticked in the selection
 function start_remediation_action(progress) {
