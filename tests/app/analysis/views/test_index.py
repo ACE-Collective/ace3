@@ -17,7 +17,7 @@ from saq.analysis.module_execution_delta import ModuleExecutionDelta
 from saq.analysis.module_path import MODULE_PATH
 from saq.configuration.config import get_analysis_module_config, get_config
 from saq.analysis.presenter.observable_presenter import create_observable_presenter
-from saq.constants import ACTION_MARK_INTERESTING, ACTION_UNMARK_INTERESTING, ANALYSIS_MODULE_BASIC_TEST, F_TEST, F_YARA_RULE
+from saq.constants import ACTION_MARK_INTERESTING, ACTION_UNMARK_INTERESTING, ANALYSIS_MODULE_BASIC_TEST, F_EMAIL_DELIVERY, F_TEST, F_YARA_RULE
 from saq.database.model import Alert, Comment, Observable as DBObservable, ObservableComment
 from saq.database.pool import get_db
 from saq.database.util.alert import ALERT
@@ -316,6 +316,24 @@ def test_index_template_context(web_client, root_analysis):
     
     # The template should render without errors
     assert b'<!DOCTYPE html>' in result.data or b'<html' in result.data
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("email_delivery, remediable", [
+    ("<message-id@example.com>|user@example.com", "true"),
+    (None, "false"),
+])
+def test_index_says_whether_the_alert_has_email_to_remediate(web_client, root_analysis, email_delivery, remediable):
+    """Save and Remediate shows in the disposition dialog only for an alert with email to remediate."""
+    if email_delivery:
+        root_analysis.add_observable_by_spec(F_EMAIL_DELIVERY, email_delivery)
+    root_analysis.save()
+    ALERT(root_analysis)
+
+    result = web_client.get(url_for("analysis.index"), query_string={"direct": root_analysis.uuid})
+
+    assert result.status_code == 200
+    assert f"var current_alert_remediable = {remediable};" in result.text
 
 
 @pytest.mark.integration

@@ -363,6 +363,8 @@
     var current_alert_queue = {{ alert.queue | tojson }};
     var current_alert_disposition = {{ alert.disposition | tojson }};
     var current_user_id = {{ current_user.id }};
+    // the alert has email to remediate, which shows Save and Remediate in the disposition dialog
+    var current_alert_remediable = {{ (remediation_coverage.get(alert.uuid) is not none and remediation_coverage[alert.uuid].targets | length > 0) | tojson }};
     // detection verdicts (static/js/detection_verdicts.js)
     var detection_verdicts_alert_uuid = {{ alert.uuid | tojson }};
     var current_alert_disposition_class = {{ current_alert_disposition_class | tojson }};

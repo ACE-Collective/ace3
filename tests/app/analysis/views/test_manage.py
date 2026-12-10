@@ -173,6 +173,25 @@ def test_manage_page_wires_datastar(web_client, analyst):
 
 
 @pytest.mark.integration
+def test_manage_rows_say_whether_the_alert_has_email_to_remediate(web_client, analyst):
+    """Save and Remediate shows only for a selection with email to remediate (manage_alerts.js
+    reads data-remediable on the checked rows)."""
+    with_email = insert_alert_with_email_targets(("<m@x>|user@example.com",))
+    without_email = _insert_alert('manage-not-remediable', 'an alert with nothing to remediate')
+
+    with web_client.session_transaction() as sess:
+        _seed_manage_session(sess, analyst)
+
+    html = web_client.get(url_for("analysis.manage")).data.decode()
+
+    def remediable(alert):
+        return re.search(rf'<tr id="alert_row_{alert.uuid}"[^>]*data-remediable="(\d)"', html).group(1)
+
+    assert remediable(with_email) == "1"
+    assert remediable(without_email) == "0"
+
+
+@pytest.mark.integration
 def test_manage_page_favicon_polls_the_reset_filter_count(web_client, analyst):
     """The tab's notification dot counts the "Reset" filter through GET /api/v2/alerts/count, so
     the URL it polls carries exactly that filter for the logged-in analyst."""

@@ -159,6 +159,7 @@ $(document).ready(function() {
             action: "disposition",
             submit: document.getElementById("btn-disposition"),
         });
+        $("#btn-disposition-and-remediate").toggle(current_alert_remediable);
     });
 
     // the one-click FP button submits the action bar straight away: ask first when another
@@ -297,32 +298,9 @@ $(document).ready(function() {
         $("#event-form").append('<input type="hidden" name="alert_uuids" value="' + current_alert_uuid + '" />');
     });
 
+    // the form carries the alert_uuid (analysis/index.html's disposition_form block)
     $("#btn-disposition-and-remediate").click(function(e) {
-        // set the disposition of selected alerts
-        disposition = $("input[name='disposition']:checked").val();
-        comment = $("textarea[name='comment']").val();
-        (function() {
-            const params = new URLSearchParams({
-                alert_uuids: current_alert_uuid,
-                disposition: disposition,
-                disposition_comment: comment
-            });
-            fetch('set_disposition', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-                body: params,
-                credentials: 'same-origin'
-            })
-            .then(function(resp){
-                if (!resp.ok) { return resp.text().then(function(t){ throw new Error(t || resp.statusText); }); }
-            })
-            .then(function(){
-                show_remediation_targets([current_alert_uuid]);
-            })
-            .catch(function(err){
-                alert('Failed to set disposition: ' + err.message);
-            });
-        })();
+        disposition_and_remediate([current_alert_uuid]);
     });
 
     // the page reloads to show the new owner, so a skipped alert is reported before it does
