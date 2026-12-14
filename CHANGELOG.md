@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project (tries to) adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.154] - 2026-12-14
+
+- [Offer Save and Remediate in the disposition dialog for alerts with email](https://github.com/ACE-Collective/ace3/pull/1432)
+- [Tell AI query backends who is calling](https://github.com/ACE-Collective/ace3/pull/1427)
+
 ## [3.0.153] - 2026-12-07
 
 - [Load DefaultObservable on first use in the observable registry serializer](https://github.com/ACE-Collective/ace3/pull/1425)
