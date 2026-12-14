@@ -342,8 +342,8 @@
                 <div class="modal-footer">
                     <button type="button" class="btn btn-outline-dark" data-bs-dismiss="modal">Nevermind</button>
                     <button type="submit" class="btn btn-outline-primary" id="btn-disposition">Save</button>
-                    <!-- 
                     <button type="button" class="btn btn-primary" id="btn-disposition-and-remediate" data-bs-dismiss="modal">Save and Remediate</button>
+                    <!--
                     <button type="button" class="btn btn-outline-primary" id="btn-save-to-event" style="display:none;" data-bs-toggle="modal" data-bs-dismiss="modal" data-bs-target="#event_modal">Save To Event</button>
                     -->
                 </div>
@@ -373,6 +373,14 @@
         // the pages preselect a disposition as the dialog opens, without a change event
         modal.on('shown.bs.modal', function(e) { if (e.target === this) { syncSignatureTuning(); } });
         modal.on('change', 'input[name=disposition], #request_signature_tuning', syncSignatureTuning);
+
+        // the selection guard enables and disables Save; Save and Remediate follows it
+        const save = document.getElementById('btn-disposition');
+        const save_and_remediate = document.getElementById('btn-disposition-and-remediate');
+        if (save && save_and_remediate) {
+            new MutationObserver(function() { save_and_remediate.disabled = save.disabled; })
+                .observe(save, {attributes: true, attributeFilter: ['disabled']});
+        }
     });
     </script>
     {% endblock disposition_modal %}

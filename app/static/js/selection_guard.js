@@ -177,7 +177,11 @@ var SelectionGuard = (function() {
             .filter(function(owner) { return !state.taken.has(owner.key); })
             .reduce(function(total, owner) { return total + owner.uuids.length; }, 0);
         const frozen = action.leaves_frozen ? alerts.filter(function(alert) { return alert.frozen; }) : [];
-        const applied = alerts.length - left_alone - frozen.length;
+        state.applied = alerts.filter(function(alert) {
+            return !(action.leaves_frozen && alert.frozen)
+                && !(owned_by_another(alert, user_id, new_owner_id) && !state.taken.has(alert.owner_id));
+        }).map(function(alert) { return alert.uuid; });
+        const applied = state.applied.length;
 
         if (alerts.length == 0) {
             container.appendChild(element("div", "small text-muted", "No alerts are selected."));
@@ -302,6 +306,7 @@ var SelectionGuard = (function() {
             taken: new Set(),
             queues_confirmed: false,
             take_owned: "",
+            applied: [],
         };
         container._selection_guard = state;
         draw(state);
@@ -314,7 +319,15 @@ var SelectionGuard = (function() {
         return state ? state.take_owned : "";
     }
 
+    // the uuids of the alerts the action will change, as the server decides it: not those of
+    // another analyst the user did not agree to take, and for a disposition not the frozen ones
+    function applied(container) {
+        const state = container._selection_guard;
+        return state ? state.applied : [];
+    }
+
     return {
+        applied: applied,
         needs_confirmation: needs_confirmation,
         owned_by_another: owned_by_another,
         render: render,
