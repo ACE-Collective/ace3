@@ -189,6 +189,8 @@ def test_manage_rows_say_whether_the_alert_has_email_to_remediate(web_client, an
 
     assert remediable(with_email) == "1"
     assert remediable(without_email) == "0"
+    # the button data-remediable shows is in the disposition dialog (base.html), not commented out
+    assert 'id="btn-disposition-and-remediate"' in re.sub(r"<!--.*?-->", "", html, flags=re.S)
 
 
 @pytest.mark.integration

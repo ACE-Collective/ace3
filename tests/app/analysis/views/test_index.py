@@ -334,6 +334,8 @@ def test_index_says_whether_the_alert_has_email_to_remediate(web_client, root_an
 
     assert result.status_code == 200
     assert f"var current_alert_remediable = {remediable};" in result.text
+    # the button the flag shows is in the disposition dialog (base.html), not commented out
+    assert 'id="btn-disposition-and-remediate"' in re.sub(r"<!--.*?-->", "", result.text, flags=re.S)
 
 
 @pytest.mark.integration
