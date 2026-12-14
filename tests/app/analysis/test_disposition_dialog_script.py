@@ -41,8 +41,7 @@ class TestRemediatingWhatTheDispositionAppliesTo:
                 "alerts": [_alert("mine", USER), _alert("unowned"), _alert("theirs", OTHER), _alert("test", frozen=True)]}
 
     def test_alerts_left_alone_are_not_offered(self):
-        shown = _run(guard=self._guard(), form=FORM, remediate={"alert_uuids": "applied", "extra": {
-            "alert_uuids": "mine,unowned,theirs,test"}})
+        shown = _run(guard=self._guard(), form=FORM, remediate={"selection": ["mine", "unowned", "theirs", "test"]})
 
         assert shown["applied"] == ["mine", "unowned"]
         assert shown["lookups"] == [{"url": "/remediation/targets/lookup", "alert_uuids": ["mine", "unowned"]}]
@@ -50,7 +49,8 @@ class TestRemediatingWhatTheDispositionAppliesTo:
         assert dict(shown["fetches"][0]["body"])["alert_uuids"] == "mine,unowned,theirs,test"
 
     def test_alerts_taken_from_their_owner_are_offered(self):
-        shown = _run(guard=self._guard(take=[OTHER]), form=FORM, remediate={"alert_uuids": "applied"})
+        shown = _run(guard=self._guard(take=[OTHER]), form=FORM,
+                     remediate={"selection": ["mine", "unowned", "theirs", "test"]})
 
         assert shown["applied"] == ["mine", "unowned", "theirs"]
         assert shown["lookups"][0]["alert_uuids"] == ["mine", "unowned", "theirs"]

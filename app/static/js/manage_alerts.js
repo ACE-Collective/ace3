@@ -445,10 +445,7 @@ $(document).ready(function() {
             alert("You must select one or more alerts to disposition.");
             return;
         }
-        // the disposition is asked for every checked alert, but the targets offered are only those
-        // of the alerts it changes: set_disposition leaves the ones the guard said it would alone
-        const changed = SelectionGuard.applied(document.getElementById("disposition_selection_guard"));
-        disposition_and_remediate(changed, {alert_uuids: all_alert_uuids.join(",")});
+        disposition_and_remediate_selection(all_alert_uuids);
     });
 
     $("#btn-realHours").click(function(e) {

@@ -138,6 +138,14 @@ function disposition_and_remediate(alert_uuids, extra_fields) {
     });
 }
 
+// Save and Remediate on the manage page: the disposition is asked for every checked alert, but
+// the targets offered are only those of the alerts it changes (SelectionGuard.applied), since
+// set_disposition leaves the ones the guard said it would alone
+function disposition_and_remediate_selection(all_alert_uuids) {
+    const changed = SelectionGuard.applied(document.getElementById("disposition_selection_guard"));
+    disposition_and_remediate(changed, {alert_uuids: all_alert_uuids.join(",")});
+}
+
 // closes the selection, opens the result dialog with a progress message, and returns the targets
 // ticked in the selection
 function start_remediation_action(progress) {

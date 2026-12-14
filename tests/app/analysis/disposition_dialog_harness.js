@@ -7,12 +7,13 @@
 //
 //     {"guard": {"user_id": 1, "alerts": [...], "take": [owner_id, ...]},   // optional, else no alerts
 //      "form": [[name, value], ...],         // the dialog's fields besides the guard's take_owned
-//      "remediate": {"alert_uuids": [...] | "applied", "extra": {...}},     // optional
+//      "remediate": {"alert_uuids": [...], "extra": {...}},     // optional, or
+//      "remediate": {"selection": [...]},       // the manage page's checked alerts
 //      "response": {"type": "opaqueredirect", "ok": false, "status": 0, "body": ""},
 //      "events": ["#remediation-modal show.bs.modal", ...]}    // fired once the fetch answered
 //
-// "applied" remediates the alerts the guard says the disposition applies to, as the manage
-// page's Save and Remediate does. It prints what the guard and the scripts did, as JSON.
+// "selection" runs the manage page's Save and Remediate over its checked alerts, through
+// disposition_and_remediate_selection(). It prints what the guard and the scripts did, as JSON.
 
 "use strict";
 
@@ -197,9 +198,14 @@ if (scenario.guard) {
 
 async function main() {
     if (scenario.remediate) {
-        context.remediate_uuids = scenario.remediate.alert_uuids === "applied" ? output.applied : scenario.remediate.alert_uuids;
-        context.remediate_extra = scenario.remediate.extra;
-        vm.runInContext("disposition_and_remediate(remediate_uuids, remediate_extra);", context);
+        if (scenario.remediate.selection) {
+            context.remediate_selection = scenario.remediate.selection;
+            vm.runInContext("disposition_and_remediate_selection(remediate_selection);", context);
+        } else {
+            context.remediate_uuids = scenario.remediate.alert_uuids;
+            context.remediate_extra = scenario.remediate.extra;
+            vm.runInContext("disposition_and_remediate(remediate_uuids, remediate_extra);", context);
+        }
         // let the fetch and its handlers run
         await new Promise(function(resolve) { setImmediate(resolve); });
         (scenario.events || []).forEach(function(spec) {
