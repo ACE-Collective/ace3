@@ -73,8 +73,13 @@ update_time)`.
 ## Actions
 
 An action runs on one alert with the trigger's evidence. It reports **done**, **skipped** (with a
-reason) or **deferred**, or it raises, which counts as a failure (see *Runs and modes*). In
-`dry_run` an action records what it would have done and changes nothing.
+reason), **deferred** or **held**, or it raises, which counts as a failure (see *Runs and modes*).
+In `dry_run` an action records what it would have done and changes nothing.
+
+A held action can't run yet. Its record stays `pending` with `held: true` and the reason, the
+rule's later actions still run, and later sweeps try the held action again. The hold is logged at
+INFO when it starts and when its reason changes, with `alert_uuid`, `rule`, `action`, `mode` and
+`reason` in `extra`.
 
 ### `disposition`
 
@@ -84,16 +89,21 @@ reason) or **deferred**, or it raises, which counts as a failure (see *Runs and 
   comment: "..."              # optional
 ```
 
-Calls `set_dispositions()` as the automation user (`global_settings.automation_user_id`), with
-`expected_dispositions={OPEN}`, the trigger's re-check as `eligible`, and the rendered comment as
-the comment. The alert's owner, its disposition and the trigger are all read under the row lock.
-A disposition that the `dispositions:` block does not list, or one that is not
-`analyst_selectable`, fails validation.
+The action first asks the clicker gate (*Clicker gate* below). The gate can hold the
+disposition or skip it for good. When the gate lets it through, the action calls
+`set_dispositions()` as the automation user (`global_settings.automation_user_id`), with
+`expected_dispositions={OPEN}`, the rendered comment as the comment, and an `eligible` check
+that runs the trigger's re-check and the gate's `still_clear()`. The alert's owner, its
+disposition, the trigger and the gate are all read under the row lock. A disposition that the
+`dispositions:` block does not list, or one that is not `analyst_selectable`, fails validation.
 
-If `set_dispositions()` leaves the alert alone (an analyst took it, someone dispositioned it, or
-the trigger no longer holds), the action is deferred. The rest of the rule's actions do not run.
-If no action of the run had finished yet, the run is deleted, and the rule considers the alert
-again on a later sweep.
+If `set_dispositions()` leaves the alert alone because an analyst took it, the action is
+deferred. The rest of the rule's actions do not run, and the ownership guard holds the run until
+nobody owns the alert. If someone dispositioned the alert or the trigger no longer holds, the
+action is deferred when no action of the run has finished yet: the run is deleted, and the rule
+considers the alert again on a later sweep. When an earlier action has finished (a `remediate`
+that ran while the disposition was held), the action is skipped instead, because the alert will
+not qualify again. If the gate's check fails under the row lock, the action is held.
 
 DELIVERY is classified `tp`, so the alert's detections inherit a TP verdict, and SVS sample capture
 runs in `dispositioned` mode as it does for any disposition. No event is created.
@@ -138,10 +148,60 @@ These apply to every rule, and rule authors cannot turn them off.
   sweep until the trigger's `max_age_hours` passes, so an alert the analyst unassigns while it is
   still OPEN gets acted on.
 - Actions run in the order the rule lists them. A rule that dispositions should list `disposition`
-  first, so that the ownership check under the row lock decides whether anything else runs.
+  first, so that the ownership check under the row lock decides whether anything else runs. A
+  disposition the clicker gate holds is the exception: the actions after it run without it.
 
 Once an action of a run has finished, the alert is in the state the run put it in, so a retry of
-that run's later actions skips the OPEN guard. The ownership guard still applies: a pending run on
+that run's later actions skips the OPEN guard. A run with a held action whose alert someone else
+has dispositioned skips the held actions, whoever owns the alert, with the reason "the alert's
+disposition is now X". Those actions waited to make the alert safe to close, and someone already
+closed it.
+
+## Clicker gate
+
+A delivered phish that was removed is harmless only if nobody clicked the lure before the
+removal. ACE therefore never closes an alert by automation while a clicker check could still
+find a click, or after one did. `disposition_gate()` in `saq/alert_automation/actions.py` decides
+this, in order:
+
+1. The alert is not OPEN. The action handles that case as it handles `set_dispositions()`
+   leaving the alert alone.
+2. The alert's analysis has not finished: a `workload` row, a `delayed_analysis` row, or a lock
+   younger than `lock_timeout_seconds`. The disposition is held. The `detection_points` table and
+   the lure's clicker checks are complete only once the engine has nothing left to do on the
+   alert, because the engine writes detections on the alert's final sync and the lure module runs
+   in final analysis. So every automated disposition waits for analysis to finish, whether or not
+   ACE checks the alert for clickers.
+3. The alert has a `URL_CLICKER` detection (`a764126b-443d-4991-a554-72d86125382d`), from a check
+   an analyst or ACE launched. The disposition is skipped, with the reason "clicker detection:"
+   and the detection's description.
+4. The lure module asked for a clicker check (`check_clickers_primary`, docs/LURE_URL.md) and the
+   check has not answered. A check whose searches are still running holds the disposition. A
+   check that timed out, errored, whose module failed, or that never ran skips it. A check that
+   never ran means no clicker module checks `url` observables on the node, so it is also logged
+   at ERROR with a traceback, `alert_uuid`, `observable_uuid` and `url`.
+
+The gate returns the `alerts.version` it read before it loaded the tree. Every sync rotates the
+version, so `still_clear()`, run under the row lock, catches a sync that landed after the gate
+read the alert. It also checks again that the analysis has finished and that there is no clicker
+detection. A change there holds the disposition until the next sweep.
+
+The gate needs no timer of its own. The clicker searches share one `query_timeout` (300 seconds
+for Splunk), after which the check records `timed out` and the gate skips the alert. Analysis
+that never finishes keeps the disposition held until an analyst dispositions the alert, which
+ends the hold.
+
+Only the disposition waits. The `remediate` action that follows it in a rule runs on the first
+sweep, so ACE's removal is queued as soon as the external product confirms.
+
+The alert page shows each enforce run's held or skipped disposition while the alert is OPEN
+(`gate_notices()` in `saq/alert_automation/runs.py`), and the URL Clicks card says when the
+searches are still running. An action that the gate held or skipped has `gate: true` in its
+`detail`.
+
+Automation can't close an alert before ACE's own clicker check answers. A click found on an
+alert that automation closed can only come from a check an analyst started after the close. That
+analyst is on the alert page, where the detection and the URL Clicks card show the click. The ownership guard still applies: a pending run on
 an alert an analyst owns, or on an alert that was deleted, is left as it is, and each sweep logs
 that at INFO.
 
@@ -167,8 +227,8 @@ leaves a record of what it did.
 
 Each action logs an INFO record with `alert_uuid`, `rule`, `action` and `mode` in `extra`.
 
-A run is `pending` while an action is still to be tried, `done` once every action is done or
-skipped, and `failed` once an action ran out of attempts, or once the rule's actions no longer
+A run is `pending` while an action is still to be tried or is held, `done` once every action is
+done or skipped, and `failed` once an action ran out of attempts, or once the rule's actions no longer
 match the ones the run was started for (an edited rule; logged at ERROR).
 
 A sweep claims a run before it runs any of its actions: the insert claims a new run, and a retry
@@ -244,9 +304,13 @@ An **action** subclasses `AlertAutomationAction`:
 
 - `config_class`: a subclass of `ActionConfig`.
 - `run(context) -> ActionOutcome`: do the action, or, when `context.dry_run`, only say what it
-  would do. Return `ActionStatus.DONE` or `SKIPPED` with a JSON-serializable `detail`, or
-  `DEFERRED` when the alert changed and the rule should stop and try again later. Raise to fail;
-  the action is retried.
+  would do. Return `ActionStatus.DONE` or `SKIPPED` with a JSON-serializable `detail`,
+  `DEFERRED` when the alert changed and the rule should stop and try again later, or `HELD` when
+  the action can't run yet but the rule's later actions can. Raise to fail; the action is
+  retried. `context.started` says whether an earlier action of the run has finished.
+- An action that dispositions the alert calls `disposition_gate()` first and returns its
+  status when it has one. It passes `still_clear(alert_uuid, version)` to
+  `set_dispositions(eligible=...)` along with the trigger's re-check.
 - Optionally, `check(trigger)`, which raises `ValueError` when the action can't work with the
   rule's trigger (for example a template that names a field the trigger lacks).
 

@@ -256,8 +256,22 @@
 {% endcall %}
 {% endif %}
 
+{% if automation_gate_notices %}
+<div class="alert alert-warning" role="alert" id="automation-gate-notices">
+    {% for notice in automation_gate_notices %}
+    <div>
+        {% if notice.held %}
+        Alert automation rule <code>{{ notice.rule_name }}</code> is holding its {{ notice.action }}: {{ notice.reason }}
+        {% else %}
+        Alert automation rule <code>{{ notice.rule_name }}</code> did not {{ notice.action }} this alert: {{ notice.reason }}
+        {% endif %}
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+
 {% if url_clicks_ran %}
-{% set url_clicks_summary %}{% if url_clicks_events %}({{ url_clicks_events | length }} event{{ '' if url_clicks_events|length == 1 else 's' }}){% else %}(no clicks found){% endif %}{% endset %}
+{% set url_clicks_summary %}{% if url_clicks_events %}({{ url_clicks_events | length }} event{{ '' if url_clicks_events|length == 1 else 's' }}){% elif url_clicks_pending %}(searching){% else %}(no clicks found){% endif %}{% endset %}
 {% call alert_section('url_clicks', 'URL Clicks', summary=url_clicks_summary) %}
                     {% if url_clicks_errors %}
                     <div class="alert alert-warning" role="alert">
@@ -294,6 +308,8 @@
                             {% endfor %}
                         </tbody>
                     </table>
+                    {% elif url_clicks_pending %}
+                    <p class="mb-0 text-muted">The clicker searches are still running.</p>
                     {% elif not url_clicks_errors %}
                     <p class="mb-0 text-muted">No URL clicks were found &mdash; the configured searches ran but returned no results.</p>
                     {% endif %}

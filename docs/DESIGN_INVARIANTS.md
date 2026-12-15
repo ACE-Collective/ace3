@@ -854,3 +854,15 @@ is written there, change the tag to point at it.
   again. See `saq/alert_automation/rules.py::process_alert`,
   `saq/alert_automation/runs.py::claim_run`, `saq/alert_automation/runs.py::take_run` and
   `saq/database/model.py::AlertAutomationRun`. [docs/ALERT_AUTOMATION.md]
+- **Automation dispositions an alert only once its analysis has finished, and never one with a
+  click or an unanswered automatic clicker check.** `disposition_gate()` holds the disposition
+  while the alert has a `workload`, `delayed_analysis` or live `locks` row. The URL_CLICKER rows
+  in `detection_points` and the lure's `clicker_checked` checks are complete only after the final
+  sync. It skips the disposition for a URL_CLICKER detection or a failed check, and holds it
+  while a check runs. `still_clear()` re-reads `alerts.version`, the unfinished rows and the
+  detection under the row lock, so a sync after the gate's read holds the disposition. Every
+  action that dispositions goes through the gate. A held action leaves its record `pending` with
+  `held: true` while the rule's later actions run, and a run with held actions on an alert
+  someone else dispositioned has them skipped. See
+  `saq/alert_automation/actions.py::disposition_gate` and
+  `saq/alert_automation/rules.py::process_alert`. [docs/ALERT_AUTOMATION.md]

@@ -173,6 +173,16 @@ When `crawl_primary` is on, the primary URL gets the `crawl` directive. Adding t
 puts the URL back on the engine's work stack, so phishkit scans it (its deny patterns still
 apply) and its landing page shows up in the Crawl Chains section.
 
+When `check_clickers_primary` is on (off by default), the primary URL of each email that carries
+no other email gets the `clicker_detection` directive, as the "Check for clickers" action gives
+it. In a reported phish, that is the carried email's lure, not the reporter's. A phish that
+attaches another email has only the attached email's lure checked. The module records the
+checked URL's uuid in `clicker_checked`, keeps it across passes, asks for each URL once, and logs
+the request at INFO. Alert automation does not disposition the alert until each of those checks
+has answered, and never does when one failed (*Clicker gate* in docs/ALERT_AUTOMATION.md). The
+check needs an enabled clicker detection module with a search for `url` observables. Without
+one, every alert it marks is left for an analyst, and the automation service logs an ERROR.
+
 `crawl_runner_up_within` (off by default) also crawls the runner-up: the best candidate on a
 registered domain other than the primary's, when it scores at least `min_primary_score` and at
 most that many points below the primary. Another link on the primary's domain is passed over,
@@ -217,6 +227,7 @@ file.
 | `crawl_primary` | add the `crawl` directive to the primary URL (default true) |
 | `crawl_runner_up_within` | with `crawl_primary`, also crawl the best candidate on another domain when it scores at most this many points below the primary (default blank, off) |
 | `min_primary_score` | the lowest score that is called the lure (default 1) |
+| `check_clickers_primary` | check for clickers on the primary URL of each email that carries no other email (default false) |
 | `weights` | the weight of each signal in the scoring table: `qr`, `body`, `attachment`, `attachment_reference`, `clickable`, `button`, `call_to_action`, `only_domain`, `outlier_domain`, `text_names_other_domain`, `form_action`, `only_link`, `unwrapped`, `detection`, `not_a_link`, `signature_block`, `quoted_message`, `sender_domain`, `noise`, `static`, `benign` |
 
 A key left out of the file, or a weight left out of `weights`, keeps its built-in value. A list

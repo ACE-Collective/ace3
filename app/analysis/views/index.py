@@ -17,7 +17,7 @@ from saq.analysis.presenter.observable_presenter import create_observable_presen
 import saq.gui.observable_presenters  # noqa: F401 registers the core observable types' presenters and actions
 from saq.analysis.root import RootAnalysis
 from saq.configuration.config import get_config
-from saq.constants import CLOSED_EVENT_LIMIT, DIRECTIVE_DESCRIPTIONS, F_FILE, GUI_DIRECTIVES
+from saq.constants import CLOSED_EVENT_LIMIT, DIRECTIVE_DESCRIPTIONS, DISPOSITION_OPEN, F_FILE, GUI_DIRECTIVES
 from saq.database.model import Campaign, Comment, Company, Malware, User, Event
 from saq.database.pool import get_db
 from saq.analysis.detection_chain import (
@@ -51,6 +51,7 @@ from saq.remediation.coverage import get_remediation_coverage
 from saq.remediation.external.database import get_external_checks_for_alert
 from saq.remediation.external.events import summarize_alert_checks
 from saq.remediation.timeline import gather_remediation_events
+from saq.alert_automation.runs import gate_notices
 from saq.clicker_detection.timeline import gather_clicker_results
 from saq.util.ui import create_histogram_string, get_tag_score
 from saq.util.url import find_all_url_domains
@@ -825,6 +826,10 @@ def index():
     # so analysts can see the searches were performed and came back clean.
     url_clicks = gather_clicker_results(alert.root_analysis)
 
+    # what alert automation's clicker gate is holding back on an open alert, or kept from closing it
+    # (docs/ALERT_AUTOMATION.md, *Clicker gate*), so a held alert never waits without a word
+    automation_gate_notices = gate_notices(alert.uuid) if alert.disposition == DISPOSITION_OPEN else []
+
     import saq.constants
 
     # Phase 3 follow-up: precompute (module_path, observable_uuid) -> delta
@@ -850,6 +855,8 @@ def index():
         url_clicks_events=url_clicks.events,
         url_clicks_ran=url_clicks.ran,
         url_clicks_errors=url_clicks.errors,
+        url_clicks_pending=url_clicks.pending,
+        automation_gate_notices=automation_gate_notices,
         alert_tags=alert_tags,
         observable=observable,
         observable_presenter=create_observable_presenter(

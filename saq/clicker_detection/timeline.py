@@ -29,7 +29,15 @@ from saq.configuration.config import get_config
 
 
 if TYPE_CHECKING:
+    from saq.analysis.observable import Observable
     from saq.analysis.root import RootAnalysis
+
+# the state of one clicker check (clicker_check_state()); alert automation holds a disposition on
+# pending and never makes one on failed or not_run
+CHECK_PENDING = "pending"
+CHECK_FAILED = "failed"
+CHECK_NOT_RUN = "not_run"
+CHECK_ANSWERED = "answered"
 
 
 @dataclass
@@ -135,6 +143,61 @@ class ClickerResults:
     errors: list[str] = field(default_factory=list)
     """Per-source search error messages, so the UI can show 'a search errored' vs 'ran clean'."""
 
+    pending: bool = False
+    """True while a provider analysis still has searches to run, so the UI does not read its
+    empty event list as 'no clicks found'."""
+
+
+def _searches_remaining(analysis) -> bool:
+    """Whether a loaded clicker provider analysis still has searches to run. The analysis exists
+    from its first search on (#1176), so its existence says nothing about whether it answered;
+    ClickerDetectionMixin records its plan before it first saves. A provider that publishes no
+    plan has nothing left once its analysis exists."""
+    details = getattr(analysis, "details", None) or {}
+    plan = details.get("clicker_plan")
+    return plan is not None and details.get("clicker_index", 0) < len(plan)
+
+
+@dataclass(frozen=True)
+class ClickerCheckState:
+    state: str
+    detail: Optional[str] = None
+
+
+def clicker_check_state(root: "RootAnalysis", observable: "Observable") -> ClickerCheckState:
+    """What the clicker checks of one observable came to. Read it once the alert's analysis has
+    settled: before that, a check with no analysis yet reads as not_run rather than pending."""
+    failed = [SPLIT_MODULE_PATH(module_path)[1] for module_path, failures in (root.analysis_failures or {}).items()
+              if is_clicker_provider(module_path) and f"{observable.type}:{observable.value}" in failures]
+    if failed:
+        return ClickerCheckState(CHECK_FAILED, f"{', '.join(failed)} failed")
+
+    analyses = [analysis for analysis in observable.all_analysis if is_clicker_provider(analysis)]
+    if not analyses:
+        return ClickerCheckState(CHECK_NOT_RUN, "no clicker detection module checked it")
+
+    errors = []
+    for analysis in analyses:
+        try:
+            analysis.load_details()
+        except Exception as e:
+            # an analysis whose results can't be read is not an answer
+            logging.exception(f"unable to load the clicker analysis of {observable} in {root.uuid}: {e}",
+                              extra={"root_uuid": root.uuid, "observable_uuid": observable.uuid})
+            errors.append(f"{type(analysis).__name__}: its results could not be read")
+            continue
+
+        if _searches_remaining(analysis):
+            return ClickerCheckState(CHECK_PENDING)
+
+        if analysis.error:
+            errors.append(str(analysis.error))
+
+    if errors:
+        return ClickerCheckState(CHECK_FAILED, "; ".join(errors))
+
+    return ClickerCheckState(CHECK_ANSWERED)
+
 
 def gather_clicker_results(root: "RootAnalysis") -> ClickerResults:
     """Collect clicker detection state for an alert from every configured provider.
@@ -144,6 +207,7 @@ def gather_clicker_results(root: "RootAnalysis") -> ClickerResults:
     """
     events: list[ClickerEvent] = []
     ran = False
+    pending = False
     errors: list[str] = []
 
     # one pass over the tree, as get_analysis_by_type() makes for each class
@@ -166,6 +230,9 @@ def gather_clicker_results(root: "RootAnalysis") -> ClickerResults:
                     provider_class.__name__,
                 )
                 continue
+
+        if _searches_remaining(analysis):
+            pending = True
 
         error_getter = getattr(analysis, "get_clicker_error", None)
         if callable(error_getter):
@@ -203,7 +270,7 @@ def gather_clicker_results(root: "RootAnalysis") -> ClickerResults:
         return (0, e.timestamp)
 
     events.sort(key=_sort_key)
-    return ClickerResults(events=events, ran=ran, errors=errors)
+    return ClickerResults(events=events, ran=ran, errors=errors, pending=pending)
 
 
 def gather_clicker_events(root: "RootAnalysis") -> list[ClickerEvent]:

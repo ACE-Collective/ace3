@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from aceapi_v2.user_preferences.schemas import PREFERENCE_KEY_ALERT_SECTIONS
 from app.user_preferences import get_alert_sections_preference
 from saq.configuration.config import get_config
 from saq.constants import F_EMAIL_DELIVERY, F_URL
-from saq.database.model import Remediation, RemediationHistory
+from saq.database.model import AlertAutomationRun, Remediation, RemediationHistory
 from saq.database.pool import get_db
 from saq.database.util.alert import ALERT
 from saq.database.util.user_management import add_user, delete_user
@@ -140,7 +141,7 @@ def test_every_card_is_a_section(web_client, root_analysis, analyst, monkeypatch
                                     message="removed", status=RemediationStatus.COMPLETED.value))
     get_db().commit()
     monkeypatch.setattr("app.analysis.views.index.gather_clicker_results",
-                        lambda root: SimpleNamespace(events=[], ran=True, errors=[]))
+                        lambda root: SimpleNamespace(events=[], ran=True, errors=[], pending=False))
     root_analysis.details = {"correlation_trace": {"event_traces": []}}
     choices = {"remediation_timeline": False, "url_clicks": False, "correlation_trace": False}
     _choose(analyst, choices)
@@ -154,6 +155,29 @@ def test_every_card_is_a_section(web_client, root_analysis, analyst, monkeypatch
     for section_id in choices:
         assert not _is_open(_section(html, section_id)), section_id
     assert "Remove (Success)" in html
+
+
+@pytest.mark.parametrize("held, text", [
+    (True, "Alert automation rule <code>confirmed_removal</code> is holding its disposition: waiting on the "
+           "automatic clicker check of https://evil.example.net/a&lt;b&gt;"),
+    (False, "Alert automation rule <code>confirmed_removal</code> did not disposition this alert: waiting on the "
+            "automatic clicker check of https://evil.example.net/a&lt;b&gt;"),
+])
+def test_a_held_or_skipped_automated_disposition_is_shown(web_client, root_analysis, analyst, held, text):
+    reason = "waiting on the automatic clicker check of https://evil.example.net/a<b>"
+    record = {"type": "disposition", "status": "pending" if held else "skipped", "attempts": 0,
+              "detail": {"disposition": "DELIVERY", "gate": True}, "reason": reason}
+    if held:
+        record["held"] = True
+    for mode in ("enforce", "dry_run"):
+        get_db().add(AlertAutomationRun(rule_name="confirmed_removal", alert_uuid=root_analysis.uuid, mode=mode,
+                                        status="pending", evidence="{}", actions=json.dumps([record])))
+    get_db().commit()
+
+    html = _alert_page(web_client, root_analysis)
+
+    # escaped, and once: a dry run holds nothing on the alert
+    assert html.count(text) == 1
 
 
 @pytest.mark.parametrize("template, details, section_ids", [
