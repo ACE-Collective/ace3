@@ -47,6 +47,18 @@ class TargetLookupRequest(BaseModel):
         return self
 
 
+class AlertEmailRemovalsRequest(BaseModel):
+    alert_uuids: list[str] = Field(min_length=1)
+
+
+class AlertEmailRemovalsPreview(BaseModel):
+    """What Save and Remediate would remove for these alerts (saq.remediation.util.plan_alert_email_removals)."""
+
+    emails: int = Field(description="the emails it would queue a removal of")
+    skipped: int = Field(description="emails already removed, being removed, or not in the mailbox")
+    unsupported: int = Field(description="emails no configured remediator handles")
+
+
 class QueueRemediationsRequest(BaseModel):
     """Queue one remediation per target. A restore uses the restore key of the target's latest
     successful removal."""

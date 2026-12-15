@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import uuid
+from types import SimpleNamespace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from saq.analysis.observable import Observable
 from saq.configuration.config import get_config
 from saq.configuration.schema import ConfigApiKey
-from saq.constants import F_TEST
+from saq.constants import F_EMAIL_DELIVERY, F_TEST
 from saq.database.model import Remediation, RemediationHistory, User
 from saq.database.pool import get_db
 from saq.database.util.alert import ALERT
@@ -23,7 +24,7 @@ from saq.remediation.target import ObservableRemediationInterface, RemediationTa
 from saq.remediation.types import RemediationAction, RemediationStatus, RemediatorStatus
 from saq.util import sha256_str
 from tests.aceapi_v2.conftest import api_key_client, make_api_key
-from tests.saq.helpers import create_root_analysis
+from tests.saq.helpers import create_root_analysis, insert_alert_with_email_targets
 
 pytestmark = pytest.mark.integration
 
@@ -145,6 +146,25 @@ class TestAccess:
             response = await service_client.post("/remediation/remediations", json={"action": "remove", "targets": [_target("evil")]})
 
         assert response.status_code == 400
+
+
+class TestAlertEmailRemovalsPreview:
+    @pytest.mark.asyncio
+    async def test_counts_each_email_still_to_remove_once(self, client: AsyncClient):
+        """Save and Remediate's count: an email in both alerts counts once, an email already
+        removed is skipped, and nothing is queued."""
+        register_observable_remediation_interface(F_EMAIL_DELIVERY, _TestTargets())
+        removed = SimpleNamespace(status="COMPLETED", result="SUCCESS", action="remove", name=REMEDIATOR)
+        first = insert_alert_with_email_targets(("<m@x>|alice@x.com", "<m@x>|bob@x.com"), ace={"<m@x>|bob@x.com": [removed]})
+        second = insert_alert_with_email_targets(("<m@x>|alice@x.com", "<m@x>|carol@x.com"))
+        before = get_db().query(Remediation).count()
+
+        response = await client.post("/remediation/alert-email-removals/preview",
+                                     json={"alert_uuids": [first.uuid, second.uuid]})
+
+        assert response.status_code == 200
+        assert response.json() == {"emails": 2, "skipped": 1, "unsupported": 0}
+        assert get_db().query(Remediation).count() == before
 
 
 class TestLookup:

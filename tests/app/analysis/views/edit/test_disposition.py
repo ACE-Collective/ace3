@@ -1,4 +1,5 @@
 import re
+from types import SimpleNamespace
 
 import pytest
 from flask import url_for
@@ -8,15 +9,17 @@ from unittest.mock import patch
 from saq import signature_tuning
 from saq.configuration.config import get_config
 from saq.configuration.schema import DispositionConfig
-from saq.constants import DISPOSITION_FALSE_POSITIVE, DISPOSITION_IGNORE
+from saq.constants import DISPOSITION_FALSE_POSITIVE, DISPOSITION_IGNORE, F_EMAIL_DELIVERY
 from saq.disposition import get_selectable_dispositions
-from saq.database.model import Alert, Comment, SignatureTuningItem, SignatureTuningRequest, Workload
+from saq.database.model import Alert, Comment, Remediation, SignatureTuningItem, SignatureTuningRequest, Workload
 from saq.database.pool import get_db
 from saq.database.util.user_management import add_user, delete_user
+from saq.remediation.target import ObservableRemediationInterface, RemediationTarget, register_observable_remediation_interface
 from tests.saq.helpers import (
     audit_actor_of,
     insert_alert,
     insert_alert_with_detections,
+    insert_alert_with_email_targets,
     make_simulated,
     the_error_with_traceback,
 )
@@ -678,3 +681,80 @@ def test_the_box_renders_unchecked_on_the_alert_page(web_client):
 
     assert "checked" not in _tuning_checkbox(html)
     assert re.search(r'value="FALSE_POSITIVE"\s+data-disposition-class="fp"', html)
+
+
+#
+# Save and Remediate (the remediate field)
+#
+
+ALICE = "<m1@example.com>|alice@example.com"
+BOB = "<m1@example.com>|bob@example.com"
+CAROL = "<m2@example.com>|carol@example.com"
+DAVE = "<m3@example.com>|dave@example.com"
+
+
+class _EmailTargets(ObservableRemediationInterface):
+    def get_remediation_targets(self, observable):
+        return [RemediationTarget("email", observable.type, observable.value)]
+
+
+@pytest.fixture
+def email_remediator():
+    register_observable_remediation_interface(F_EMAIL_DELIVERY, _EmailTargets())
+
+
+def _ace_row(status="COMPLETED", result="SUCCESS"):
+    return SimpleNamespace(status=status, result=result, action="remove", name="email")
+
+
+def _queued_removals() -> list[str]:
+    return sorted(get_db().scalars(select(Remediation.key).where(
+        Remediation.action == "remove", Remediation.status == "NEW")))
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("email_remediator")
+def test_save_and_remediate_queues_every_email_of_the_dispositioned_alerts(web_client, other_analyst):
+    """Every email in the alerts is queued once, without the ones already removed or being removed,
+    and an alert another analyst owns (so left undispositioned) is not remediated either."""
+    first = insert_alert_with_email_targets((ALICE, BOB), ace={BOB: [_ace_row()]})
+    second = insert_alert_with_email_targets((ALICE, CAROL), ace={CAROL: [_ace_row(status="IN_PROGRESS", result=None)]})
+    owned = insert_alert_with_email_targets((DAVE,))
+    _owned_by(owned, other_analyst.id)
+    get_db().expire_all()
+
+    response = web_client.post(url_for("analysis.set_disposition"), data={
+        "disposition": "DELIVERY", "remediate": "1",
+        "alert_uuids": f"{first.uuid},{second.uuid},{owned.uuid}"})
+
+    assert response.status_code == 302
+    assert "manage" in response.location
+    assert _queued_removals() == [ALICE]
+    assert _flashes(web_client)[-1] == "queued the removal of 1 emails; 2 emails already removed, being removed, or not in the mailbox"
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("email_remediator")
+def test_save_and_remediate_from_the_alert_page_returns_to_it(web_client):
+    alert = insert_alert_with_email_targets((ALICE,))
+
+    response = web_client.post(url_for("analysis.set_disposition"), data={
+        "disposition": "DELIVERY", "remediate": "1", "alert_uuid": alert.uuid})
+
+    assert response.status_code == 302
+    assert response.location.endswith(url_for("analysis.index"))
+    assert _queued_removals() == [ALICE]
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("email_remediator")
+def test_save_and_remediate_does_not_remediate_a_disposition_that_is_not_tp(web_client):
+    alert = insert_alert_with_email_targets((ALICE,))
+
+    web_client.post(url_for("analysis.set_disposition"), data={
+        "disposition": DISPOSITION_FALSE_POSITIVE, "remediate": "1", "alert_uuid": alert.uuid})
+
+    get_db().expire_all()
+    assert get_db().get(Alert, alert.id).disposition == DISPOSITION_FALSE_POSITIVE
+    assert _queued_removals() == []
+    assert _flashes(web_client)[-1].startswith("nothing was remediated")

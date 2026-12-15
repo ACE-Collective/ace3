@@ -1,9 +1,11 @@
-"""What the disposition dialog's Save and Remediate does (remediation.js, selection_guard.js).
+"""What the disposition dialog's Save and Remediate button shows (remediation.js, selection_guard.js).
 
-The button posts the dialog's form to set_disposition and then offers the remediation targets of
-the alerts the disposition applies to. That happens in the browser, and the suite drives no
-browser, so these run the real scripts in node over a fake page (disposition_dialog_harness.js)
-and assert on the requests they made. node is part of the ACE image.
+The button submits the dialog's form like Save, with remediate=1 (tests/app/analysis/views/edit/
+test_disposition.py covers what the server then does). Before that, the dialog shows it only for a
+tp disposition of alerts with email to remediate, with how many emails it would remove. That
+happens in the browser, and the suite drives no browser, so these run the real scripts in node over
+a fake page (disposition_dialog_harness.js) and assert on the count requests and the button. node
+is part of the ACE image.
 """
 
 import json
@@ -15,10 +17,9 @@ import pytest
 pytestmark = pytest.mark.unit
 
 HARNESS = pathlib.Path(__file__).with_name("disposition_dialog_harness.js")
-ACTION = "/ace/analysis/set_disposition"
+PREVIEW = "/remediation/alert-email-removals/preview"
 USER = 1
 OTHER = 7
-FORM = [["disposition", "FALSE_POSITIVE"], ["comment", "phish, removed"]]
 
 
 def _alert(uuid: str, owner_id: int | None = None, frozen: bool = False) -> dict:
@@ -26,98 +27,112 @@ def _alert(uuid: str, owner_id: int | None = None, frozen: bool = False) -> dict
             "owner_enabled": owner_id is not None, "disposition": "SIMULATED" if frozen else "", "frozen": frozen}
 
 
-def _run(**scenario) -> dict:
-    result = subprocess.run(["node", str(HARNESS)], input=json.dumps(scenario), capture_output=True, text=True,
-                            timeout=60)
+def _run(*steps: dict, **scenario) -> dict:
+    # the alert page's guard holds its one alert, so Save is enabled
+    scenario.setdefault("guard", {"user_id": USER, "alerts": [_alert("a1")]})
+    result = subprocess.run(["node", str(HARNESS)], input=json.dumps({**scenario, "steps": list(steps)}),
+                            capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
 
-class TestRemediatingWhatTheDispositionAppliesTo:
-    """On the manage page the targets offered are those of the alerts the disposition changes."""
+TP = {"disposition": "tp"}
 
-    def _guard(self, take: list[int] | None = None) -> dict:
-        return {"user_id": USER, "take": take or [],
-                "alerts": [_alert("mine", USER), _alert("unowned"), _alert("theirs", OTHER), _alert("test", frozen=True)]}
 
-    def test_alerts_left_alone_are_not_offered(self):
-        shown = _run(guard=self._guard(), form=FORM, remediate={"selection": ["mine", "unowned", "theirs", "test"]})
+def _button(shown: dict) -> tuple:
+    return shown["visible"], shown["disabled"], shown["count"]
+
+
+class TestTheCount:
+    """The alert page asks how many emails the button would remove for its alert."""
+
+    def test_it_shows_how_many_emails_it_would_remove(self):
+        shown = _run(TP, {"load": ["a1"], "remediable": True}, {"answer": 0, "emails": 37})
+
+        assert shown["requests"] == [{"url": PREVIEW, "alert_uuids": ["a1"]}]
+        assert _button(shown) == (True, False, "(37 emails)")
+
+    def test_one_email(self):
+        shown = _run(TP, {"load": ["a1"], "remediable": True}, {"answer": 0, "emails": 1})
+
+        assert shown["count"] == "(1 email)"
+
+    def test_it_is_disabled_until_the_count_arrives(self):
+        shown = _run(TP, {"load": ["a1"], "remediable": True})
+
+        assert _button(shown) == (True, True, "(counting emails...)")
+
+    def test_with_nothing_left_to_remove_it_is_disabled(self):
+        shown = _run(TP, {"load": ["a1"], "remediable": True}, {"answer": 0, "emails": 0})
+
+        assert _button(shown) == (True, True, "(nothing left to remove)")
+
+    def test_without_the_count_it_still_works(self):
+        # the server finds the emails itself
+        shown = _run(TP, {"load": ["a1"], "remediable": True}, {"fail": 0})
+
+        assert _button(shown) == (True, False, "(email count unavailable)")
+
+    def test_a_reply_for_an_earlier_opening_is_ignored(self):
+        shown = _run(TP, {"load": ["a1"], "remediable": True}, {"load": ["a1"], "remediable": True},
+                     {"answer": 1, "emails": 2}, {"answer": 0, "emails": 99})
+
+        assert shown["count"] == "(2 emails)"
+
+    def test_an_alert_without_email_asks_nothing(self):
+        shown = _run(TP, {"load": ["a1"], "remediable": False})
+
+        assert shown["requests"] == []
+        assert shown["visible"] is False
+
+
+class TestWhenItShows:
+    @pytest.mark.parametrize("disposition", ["fp", None])
+    def test_only_for_a_tp_disposition(self, disposition):
+        shown = _run({"load": ["a1"], "remediable": True}, {"answer": 0, "emails": 3}, {"disposition": disposition})
+
+        assert shown["visible"] is False
+
+    def test_choosing_a_tp_disposition_shows_it(self):
+        shown = _run({"disposition": "fp"}, {"load": ["a1"], "remediable": True}, {"answer": 0, "emails": 3}, TP)
+
+        assert _button(shown) == (True, False, "(3 emails)")
+
+    def test_it_follows_save(self):
+        # the selection guard disables Save when the disposition would change nothing
+        shown = _run(TP, {"load": ["a1"], "remediable": True}, {"answer": 0, "emails": 3}, {"save_disabled": True})
+
+        assert shown["disabled"] is True
+
+
+class TestTheAlertsItCounts:
+    """On the manage page it counts the email of the alerts the disposition changes."""
+
+    GUARD = {"user_id": USER,
+             "alerts": [_alert("mine", USER), _alert("unowned"), _alert("theirs", OTHER), _alert("test", frozen=True)]}
+    EVERY_ROW = ["mine", "unowned", "theirs", "test"]
+
+    def test_alerts_left_alone_are_not_counted(self):
+        shown = _run(TP, {"load_selection": True, "force": True}, guard=self.GUARD, remediable=self.EVERY_ROW)
 
         assert shown["applied"] == ["mine", "unowned"]
-        assert shown["lookups"] == [{"url": "/remediation/targets/lookup", "alert_uuids": ["mine", "unowned"]}]
-        # the disposition is still asked for every checked alert; the server leaves the same ones alone
-        assert dict(shown["fetches"][0]["body"])["alert_uuids"] == "mine,unowned,theirs,test"
+        assert shown["requests"] == [{"url": PREVIEW, "alert_uuids": ["mine", "unowned"]}]
 
-    def test_alerts_taken_from_their_owner_are_offered(self):
-        shown = _run(guard=self._guard(take=[OTHER]), form=FORM,
-                     remediate={"selection": ["mine", "unowned", "theirs", "test"]})
+    def test_taking_alerts_from_their_owner_counts_them_again(self):
+        shown = _run(TP, {"load_selection": True, "force": True}, {"take": OTHER}, {"load_selection": True},
+                     guard=self.GUARD, remediable=self.EVERY_ROW)
 
-        assert shown["applied"] == ["mine", "unowned", "theirs"]
-        assert shown["lookups"][0]["alert_uuids"] == ["mine", "unowned", "theirs"]
-        assert dict(shown["fetches"][0]["body"])["take_owned"] == f"theirs:{OTHER}"
+        assert [request["alert_uuids"] for request in shown["requests"]] == [
+            ["mine", "unowned"], ["mine", "unowned", "theirs"]]
 
-    def test_a_selection_the_disposition_leaves_alone_offers_nothing_to_click(self):
-        shown = _run(guard={"user_id": USER, "alerts": [_alert("theirs", OTHER), _alert("test", frozen=True)]})
+    def test_the_same_alerts_are_not_counted_twice_until_the_dialog_opens_again(self):
+        shown = _run(TP, {"load_selection": True, "force": True}, {"load_selection": True},
+                     {"load_selection": True, "force": True}, guard=self.GUARD, remediable=self.EVERY_ROW)
 
-        assert shown["applied"] == []
-        # Save is disabled, and Save and Remediate follows it (base.html)
-        assert shown["save_disabled"] is True
+        assert len(shown["requests"]) == 2
 
+    def test_only_alerts_left_alone_have_email(self):
+        shown = _run(TP, {"load_selection": True, "force": True}, guard=self.GUARD, remediable=["theirs", "test"])
 
-class TestTheRequest:
-    """Save and Remediate posts what Save posts."""
-
-    def test_it_posts_the_dialogs_form_without_following_the_redirect(self):
-        shown = _run(form=FORM + [["request_signature_tuning", "on"]], remediate={"alert_uuids": ["a1"]})
-
-        assert len(shown["fetches"]) == 1
-        fetch = shown["fetches"][0]
-        assert (fetch["url"], fetch["method"], fetch["redirect"]) == (ACTION, "POST", "manual")
-        # the comment under the name set_disposition reads, and the guard's take_owned
-        assert fetch["body"] == [["disposition", "FALSE_POSITIVE"], ["comment", "phish, removed"],
-                                 ["request_signature_tuning", "on"], ["take_owned", ""]]
-
-    def test_extra_fields_are_added_to_the_form(self):
-        shown = _run(form=FORM, remediate={"alert_uuids": ["a1", "a2"], "extra": {"alert_uuids": "a1,a2"}})
-
-        assert dict(shown["fetches"][0]["body"])["alert_uuids"] == "a1,a2"
-
-    def test_without_a_disposition_nothing_is_posted(self):
-        shown = _run(form=[["comment", "no disposition picked"]], remediate={"alert_uuids": ["a1"]})
-
-        assert shown["fetches"] == []
-        assert shown["lookups"] == []
-        assert shown["alerts"] == ["You must select a disposition."]
-
-
-class TestTheAnswer:
-    def test_the_redirect_opens_the_remediation_targets(self):
-        shown = _run(form=FORM, remediate={"alert_uuids": ["a1"]})
-
-        assert shown["lookups"] == [{"url": "/remediation/targets/lookup", "alert_uuids": ["a1"]}]
-        assert ["#remediation-selection-modal", "show"] in shown["modals"]
-        assert shown["alerts"] == []
-
-    def test_an_error_answer_is_reported_and_offers_no_targets(self):
-        shown = _run(form=FORM, remediate={"alert_uuids": ["a1"]},
-                     response={"type": "basic", "ok": False, "status": 403, "body": "forbidden"})
-
-        assert shown["alerts"] == ["Failed to set disposition: forbidden"]
-        assert shown["lookups"] == []
-        assert shown["reloads"] == 0
-
-    def test_closing_the_targets_dialog_reloads_the_page(self):
-        shown = _run(form=FORM, remediate={"alert_uuids": ["a1"]},
-                     events=["#remediation-selection-modal hidden.bs.modal"])
-
-        assert shown["reloads"] == 1
-
-    def test_after_a_remediation_the_page_reloads_when_its_result_closes(self):
-        # Remediate closes the selection and opens the result dialog: reloading then would lose it
-        opened = _run(form=FORM, remediate={"alert_uuids": ["a1"]},
-                      events=["#remediation-modal show.bs.modal", "#remediation-selection-modal hidden.bs.modal"])
-        closed = _run(form=FORM, remediate={"alert_uuids": ["a1"]},
-                      events=["#remediation-modal show.bs.modal", "#remediation-selection-modal hidden.bs.modal",
-                              "#remediation-modal hidden.bs.modal"])
-
-        assert (opened["reloads"], closed["reloads"]) == (0, 1)
+        assert shown["requests"] == []
+        assert shown["visible"] is False

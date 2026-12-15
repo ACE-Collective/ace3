@@ -102,48 +102,82 @@ function show_remediation_targets(alert_uuids) {
     });
 }
 
-// Save and Remediate in the disposition dialog: posts the dialog's form as Save does (comment,
-// take_owned, detection verdicts, signature tuning) plus extra_fields, then offers the alerts'
-// remediation targets. The redirect is not followed, so the server's flashed messages are left
-// for the reload that follows once the remediation dialogs close.
-function disposition_and_remediate(alert_uuids, extra_fields) {
-    const form = document.getElementById("disposition-form");
-    const data = new URLSearchParams(new FormData(form));
-    if (!data.get("disposition")) {
-        alert("You must select a disposition.");
+// Save and Remediate in the disposition dialog (base.html) submits the dialog's form like Save,
+// with remediate=1: set_disposition then queues the removal of the email of the alerts it changed.
+// The button shows for a tp disposition of alerts with email to remediate, and is enabled once it
+// knows how many emails it would remove, when that is any, and when Save is (the selection guard
+// enables and disables Save). base.html calls this as the disposition and Save change.
+function sync_save_and_remediate() {
+    const button = document.getElementById("btn-disposition-and-remediate");
+    const save = document.getElementById("btn-disposition");
+    if (!button || !save) {
+        return;
+    }
+    const checked = document.querySelector("#disposition_modal input[name=disposition]:checked");
+    const tp = checked !== null && checked.dataset.dispositionClass === "tp";
+    button.style.display = tp && button.dataset.remediable === "1" ? "" : "none";
+    const emails = button.dataset.emails;
+    button.disabled = save.disabled || !emails || emails === "0";
+}
+
+// the page calls this as the dialog opens, with the alerts the disposition will change and whether
+// one of them has email to remediate; the count comes from the API, and a reply for an earlier
+// call is ignored
+let save_and_remediate_request = 0;
+function load_save_and_remediate(alert_uuids, remediable) {
+    const button = document.getElementById("btn-disposition-and-remediate");
+    const count = document.getElementById("save_and_remediate_count");
+    if (!button || !count) {
+        return;
+    }
+    const request = ++save_and_remediate_request;
+    button.dataset.remediable = remediable && alert_uuids.length ? "1" : "0";
+    button.dataset.emails = "";
+    count.textContent = "";
+    if (button.dataset.remediable !== "1") {
+        sync_save_and_remediate();
         return;
     }
 
-    Object.entries(extra_fields || {}).forEach(function([name, value]) { data.set(name, value); });
-
-    fetch(form.action, {method: "POST", body: data, credentials: "same-origin", redirect: "manual"})
-    .then(function(resp) {
-        if (resp.type !== "opaqueredirect" && !resp.ok) {
-            return resp.text().then(function(t) { throw new Error(t || resp.statusText); });
+    count.textContent = "(counting emails...)";
+    sync_save_and_remediate();
+    aceApi.post("/remediation/alert-email-removals/preview", {alert_uuids: alert_uuids})
+    .then(function(result) {
+        if (request !== save_and_remediate_request) {
+            return;
         }
-
-        let queued = false;
-        $('#remediation-modal').one('show.bs.modal', function() { queued = true; });
-        $('#remediation-selection-modal').one('hidden.bs.modal', function() {
-            if (queued) {
-                $('#remediation-modal').one('hidden.bs.modal', function() { window.location.reload(); });
-            } else {
-                window.location.reload();
-            }
-        });
-        show_remediation_targets(alert_uuids);
+        button.dataset.emails = String(result.emails);
+        count.textContent = result.emails === 0 ? "(nothing left to remove)"
+            : "(" + result.emails + (result.emails === 1 ? " email)" : " emails)");
+        sync_save_and_remediate();
     })
-    .catch(function(err) {
-        alert('Failed to set disposition: ' + err.message);
+    .catch(function() {
+        if (request !== save_and_remediate_request) {
+            return;
+        }
+        // the server finds the emails itself, so the button still works without the count
+        button.dataset.emails = "unknown";
+        count.textContent = "(email count unavailable)";
+        sync_save_and_remediate();
     });
 }
 
-// Save and Remediate on the manage page: the disposition is asked for every checked alert, but
-// the targets offered are only those of the alerts it changes (SelectionGuard.applied), since
-// set_disposition leaves the ones the guard said it would alone
-function disposition_and_remediate_selection(all_alert_uuids) {
-    const changed = SelectionGuard.applied(document.getElementById("disposition_selection_guard"));
-    disposition_and_remediate(changed, {alert_uuids: all_alert_uuids.join(",")});
+// the manage page: the alerts the disposition will change are those the selection guard rendered
+// in guard applies it to (SelectionGuard.applied), which it recomputes as the analyst agrees to
+// take alerts from their owners or unchecks some; their rows say which have email to remediate
+// (data-remediable). The count is asked again only when they change, or when force is set (the
+// dialog opened).
+let save_and_remediate_alerts = null;
+function load_save_and_remediate_selection(guard, force) {
+    const changed = SelectionGuard.applied(guard);
+    if (!force && changed.join(",") === save_and_remediate_alerts) {
+        return;
+    }
+    save_and_remediate_alerts = changed.join(",");
+    load_save_and_remediate(changed, changed.some(function(uuid) {
+        const row = document.getElementById("alert_row_" + uuid);
+        return row !== null && row.dataset.remediable === "1";
+    }));
 }
 
 // closes the selection, opens the result dialog with a progress message, and returns the targets

@@ -13,6 +13,7 @@ from sqlalchemy import select
 from aceapi_v2.listing import Listing, filter_entries
 from aceapi_v2.remediation.schemas import (
     ObservableKey,
+    AlertEmailRemovalsPreview,
     RemediationHistoryEntry,
     RemediationRow,
     RemediationSummary,
@@ -32,7 +33,13 @@ from saq.remediation.target import (
     get_remediation_targets_by_alert_uuids,
 )
 from saq.remediation.types import RemediationAction
-from saq.remediation.util import cancel_remediation, delete_remediations, restore_remediation, retry_remediation
+from saq.remediation.util import (
+    cancel_remediation,
+    delete_remediations,
+    plan_alert_email_removals,
+    restore_remediation,
+    retry_remediation,
+)
 
 
 def _summary(remediation: Remediation) -> RemediationSummary:
@@ -65,6 +72,12 @@ def _target_reads(targets: list[RemediationTarget]) -> list[RemediationTargetRea
 def lookup_targets(alert_uuids: list[str]) -> list[RemediationTargetRead]:
     """The remediation targets of the observables in these alerts, each with its latest remediation."""
     return _target_reads(get_remediation_targets_by_alert_uuids(alert_uuids))
+
+
+def preview_alert_email_removals(alert_uuids: list[str]) -> AlertEmailRemovalsPreview:
+    """What Save and Remediate would remove for these alerts. Database rows only."""
+    plan = plan_alert_email_removals(alert_uuids)
+    return AlertEmailRemovalsPreview(emails=plan.emails, skipped=plan.skipped, unsupported=plan.unsupported)
 
 
 def _observable(key: ObservableKey):
