@@ -622,6 +622,21 @@ class AlertAutomationTypeConfig(BaseModel):
     python_class: str = Field(..., description="the AlertAutomationTrigger or AlertAutomationAction subclass within python_module")
 
 
+class ClickerProviderConfig(BaseModel):
+    """An Analysis class whose results are clicker detection, named so any process can tell it from its class
+    or module path without importing it."""
+    model_config = ConfigDict(extra="forbid")
+    python_module: str = Field(..., description="dotted module path containing the Analysis class")
+    python_class: str = Field(..., description="the Analysis class within python_module")
+
+
+class ClickerDetectionConfig(BaseModel):
+    """The clicker detection analyses. Core lists its own in etc/saq.default.yaml; an integration appends
+    entries from its own config (lists append when config files merge)."""
+    model_config = ConfigDict(extra="forbid")
+    providers: list[ClickerProviderConfig] = Field(default_factory=list, description="the Analysis classes that publish clicker events")
+
+
 class AlertAutomationConfig(BaseModel):
     """The trigger and action types alert automation rules can use. Core lists its own in
     etc/saq.default.yaml; an integration appends entries from its own config (lists append when
@@ -1029,6 +1044,7 @@ class ACEConfig(BaseModel):
     collection: Optional[CollectionConfig] = None
     query_hunter: Optional[QueryHunterConfig] = None
     hunter: HunterConfig = Field(default_factory=HunterConfig, description="hunting engine configuration (distinct from service_hunter, which configures the service lifecycle)")
+    clicker_detection: ClickerDetectionConfig = Field(default_factory=ClickerDetectionConfig, description="the analyses that publish clicker events")
     alert_automation: AlertAutomationConfig = Field(default_factory=AlertAutomationConfig, description="the trigger and action types alert automation rules can use (docs/ALERT_AUTOMATION.md)")
     node_translation: Optional[dict[str, str]] = None
     node_translation_gui: Optional[dict[str, str]] = None

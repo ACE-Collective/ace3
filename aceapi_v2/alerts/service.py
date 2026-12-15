@@ -18,7 +18,7 @@ from sqlalchemy.orm import aliased
 from saq.analysis.observable import Observable
 from saq.analysis.root import load_file_observable
 from saq.clicker_detection.config import build_splunk_clicker_search_urls, load_clicker_config
-from saq.clicker_detection.timeline import REGISTERED_CLICKER_PROVIDERS
+from saq.clicker_detection.timeline import is_clicker_provider
 from saq.configuration.config import get_analysis_module_config, get_config
 from saq.constants import (
     ANALYSIS_MODE_CORRELATION,
@@ -561,7 +561,7 @@ def _check_for_clickers(observable: Observable) -> None:
     # dropped. delete_analysis also prunes what the old analysis owned (its detection points,
     # observables and detail files); the sync that follows reconciles the detection_points table.
     for existing in list(observable.all_analysis):
-        if type(existing) in REGISTERED_CLICKER_PROVIDERS:
+        if is_clicker_provider(existing):
             observable.delete_analysis(existing)
 
 

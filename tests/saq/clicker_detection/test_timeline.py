@@ -1,14 +1,18 @@
+import logging
 from datetime import datetime, timezone
 
 import pytest
 
 from saq.clicker_detection.timeline import (
     ClickerEvent,
-    REGISTERED_CLICKER_PROVIDERS,
     gather_clicker_events,
     gather_clicker_results,
+    is_clicker_provider,
     register_clicker_event_provider,
 )
+from saq.configuration.config import get_config
+from saq.configuration.schema import ClickerProviderConfig
+from saq.modules.clicker_detection import SplunkClickerDetectionAnalysis
 
 
 @pytest.mark.unit
@@ -17,31 +21,60 @@ def test_clicker_event_normalizes_naive_timestamp():
     assert e.timestamp.tzinfo == timezone.utc
 
 
+def _providing(*classes):
+    """The clicker_detection.providers config names exactly these classes."""
+    get_config().clicker_detection.providers = [
+        ClickerProviderConfig(python_module=cls.__module__, python_class=cls.__qualname__) for cls in classes]
+
+
+class OtherAnalysis:
+    pass
+
+
 @pytest.mark.unit
-def test_register_clicker_event_provider_idempotent():
-    class _P:
-        pass
-    n = len(REGISTERED_CLICKER_PROVIDERS)
-    register_clicker_event_provider(_P)
-    register_clicker_event_provider(_P)
-    try:
-        assert REGISTERED_CLICKER_PROVIDERS.count(_P) == 1
-        assert len(REGISTERED_CLICKER_PROVIDERS) == n + 1
-    finally:
-        REGISTERED_CLICKER_PROVIDERS.remove(_P)
+def test_a_provider_is_known_by_name_without_importing_it():
+    # the shipped config names the Splunk provider
+    assert is_clicker_provider(SplunkClickerDetectionAnalysis)
+    assert is_clicker_provider(SplunkClickerDetectionAnalysis())
+    # as an alert's analysis failures record it, with the module's configured instance
+    assert is_clicker_provider("saq.modules.clicker_detection:SplunkClickerDetectionAnalysis:clicker_detection_splunk")
+    assert is_clicker_provider("saq.modules.clicker_detection:SplunkClickerDetectionAnalysis")
+    # a module path that is not importable is still told apart, by name
+    assert not is_clicker_provider("vendor.gone:SplunkClickerDetectionAnalysis:x")
+    assert not is_clicker_provider(OtherAnalysis)
+    assert not is_clicker_provider("not a module path")
+
+
+class StillRegisteredAnalysis:
+    pass
+
+
+@pytest.mark.unit
+def test_a_provider_an_integration_still_registers_counts_with_a_warning(caplog):
+    # an integration not yet updated for the providers list keeps working for a release
+    register_clicker_event_provider(StillRegisteredAnalysis)
+    register_clicker_event_provider(StillRegisteredAnalysis)
+
+    assert is_clicker_provider(StillRegisteredAnalysis())
+    (record,) = [r for r in caplog.records if "is deprecated" in r.getMessage()]
+    assert record.levelno == logging.WARNING
+    assert "clicker_detection.providers" in record.getMessage()
+
+
+@pytest.mark.unit
+def test_an_integration_appends_its_provider():
+    _providing(SplunkClickerDetectionAnalysis, OtherAnalysis)
+    assert is_clicker_provider(OtherAnalysis())
 
 
 class _FakeRoot:
-    """Minimal stand-in for RootAnalysis.get_analysis_by_type used by gather_clicker_events."""
-    def __init__(self, by_type):
-        self._by_type = by_type
-
-    def get_analysis_by_type(self, cls):
-        return self._by_type.get(cls, [])
+    """Minimal stand-in for RootAnalysis.all_analysis used by gather_clicker_events."""
+    def __init__(self, *analyses):
+        self.all_analysis = list(analyses)
 
 
 @pytest.mark.unit
-def test_gather_clicker_events_sorts_and_filters(monkeypatch):
+def test_gather_clicker_events_sorts_and_filters():
     class GoodAnalysis:
         def get_clicker_events(self):
             return [
@@ -51,40 +84,34 @@ def test_gather_clicker_events_sorts_and_filters(monkeypatch):
                 "not-an-event",  # ignored
             ]
 
-    monkeypatch.setattr(
-        "saq.clicker_detection.timeline.REGISTERED_CLICKER_PROVIDERS", [GoodAnalysis]
-    )
-    root = _FakeRoot({GoodAnalysis: [GoodAnalysis()]})
+    _providing(GoodAnalysis)
+    root = _FakeRoot(GoodAnalysis(), OtherAnalysis())
     events = gather_clicker_events(root)
 
     assert [e.user for e in events] == ["a", "b", "no_time"]  # sorted asc, None last
 
 
 @pytest.mark.unit
-def test_gather_clicker_events_tolerates_provider_exception(monkeypatch):
+def test_gather_clicker_events_tolerates_provider_exception():
     class BoomAnalysis:
         def get_clicker_events(self):
             raise RuntimeError("boom")
 
-    monkeypatch.setattr(
-        "saq.clicker_detection.timeline.REGISTERED_CLICKER_PROVIDERS", [BoomAnalysis]
-    )
-    root = _FakeRoot({BoomAnalysis: [BoomAnalysis()]})
+    _providing(BoomAnalysis)
+    root = _FakeRoot(BoomAnalysis(), OtherAnalysis())
     # must not raise; just yields nothing
     assert gather_clicker_events(root) == []
 
 
 @pytest.mark.unit
-def test_gather_clicker_results_ran_with_no_events(monkeypatch):
+def test_gather_clicker_results_ran_with_no_events():
     """A provider analysis that ran but produced no events -> ran is True, events empty."""
     class EmptyAnalysis:
         def get_clicker_events(self):
             return []
 
-    monkeypatch.setattr(
-        "saq.clicker_detection.timeline.REGISTERED_CLICKER_PROVIDERS", [EmptyAnalysis]
-    )
-    root = _FakeRoot({EmptyAnalysis: [EmptyAnalysis()]})
+    _providing(EmptyAnalysis)
+    root = _FakeRoot(EmptyAnalysis(), OtherAnalysis())
     results = gather_clicker_results(root)
     assert results.ran is True
     assert results.events == []
@@ -92,7 +119,7 @@ def test_gather_clicker_results_ran_with_no_events(monkeypatch):
 
 
 @pytest.mark.unit
-def test_gather_clicker_results_collects_errors(monkeypatch):
+def test_gather_clicker_results_collects_errors():
     """Provider exposing get_clicker_error -> error surfaced; still counts as ran."""
     class ErrorAnalysis:
         def get_clicker_events(self):
@@ -101,26 +128,22 @@ def test_gather_clicker_results_collects_errors(monkeypatch):
         def get_clicker_error(self):
             return "splunk: search timed out"
 
-    monkeypatch.setattr(
-        "saq.clicker_detection.timeline.REGISTERED_CLICKER_PROVIDERS", [ErrorAnalysis]
-    )
-    root = _FakeRoot({ErrorAnalysis: [ErrorAnalysis()]})
+    _providing(ErrorAnalysis)
+    root = _FakeRoot(ErrorAnalysis(), OtherAnalysis())
     results = gather_clicker_results(root)
     assert results.ran is True
     assert results.errors == ["splunk: search timed out"]
 
 
 @pytest.mark.unit
-def test_gather_clicker_results_not_ran_when_no_provider_analysis(monkeypatch):
+def test_gather_clicker_results_not_ran_when_no_provider_analysis():
     """No provider analysis in the tree -> ran is False (card stays hidden)."""
     class NeverRanAnalysis:
         def get_clicker_events(self):
             return []
 
-    monkeypatch.setattr(
-        "saq.clicker_detection.timeline.REGISTERED_CLICKER_PROVIDERS", [NeverRanAnalysis]
-    )
-    root = _FakeRoot({})  # provider registered, but no instance in the tree
+    _providing(NeverRanAnalysis)
+    root = _FakeRoot(OtherAnalysis())  # provider configured, but no instance in the tree
     results = gather_clicker_results(root)
     assert results.ran is False
     assert results.events == []

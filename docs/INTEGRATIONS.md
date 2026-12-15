@@ -377,6 +377,26 @@ and class to `alert_automation.trigger_types` or `alert_automation.action_types`
 rule that names the type. "Adding a trigger or an action" in `docs/ALERT_AUTOMATION.md` gives the
 contract.
 
+## Adding a clicker detection source
+
+A clicker detection module for another log source combines `ClickerDetectionMixin`
+(`saq/clicker_detection/analyzer.py`) with that source's API analyzer, and its Analysis class
+combines `ClickerDetectionAnalysisMixin`. Core reads that Analysis wherever it reads clicks: the URL
+Clicks card, the "Check for clickers" action, which replaces earlier results, and alert
+automation's clicker gate. It knows the class only from the `clicker_detection.providers` list,
+which it compares by name without importing the module, so the integration appends the class there
+in its `etc/saq.integration.yaml`:
+
+```yaml
+clicker_detection:
+  providers:
+    - python_module: vendor.modules.clicker
+      python_class: VendorClickerDetectionAnalysis
+```
+
+A class left out of the list still runs, but its clicks never reach the URL Clicks card, and a
+repeated "Check for clickers" keeps its old results.
+
 ## Routing alerts
 
 An **alert router** decides which queue an alert belongs in (`saq/alert_routing/`). Routers run

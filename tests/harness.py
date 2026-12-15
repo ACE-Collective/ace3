@@ -46,6 +46,7 @@ from saq.monitor import reset_emitter
 from saq.permissions.user import add_user_permission
 from saq.remediation.target import reset_observable_remediation_interface_registry
 from saq.alert_automation.rules import reset_alert_automation_registry
+from saq.clicker_detection import timeline as clicker_timeline
 import saq
 import saq.observables.generator as observable_generator
 from saq.util.uuid import storage_dir_from_uuid
@@ -449,6 +450,9 @@ def global_function_setup(request):
     # make a deep copy of the global runtime settings
     global_runtime_settings_copy = copy.deepcopy(get_global_runtime_settings())
 
+    # the clicker providers integrations registered at import, which a test may add to
+    clicker_registrations_copy = set(clicker_timeline._DEPRECATED_REGISTRATIONS)
+
     # reset the observable remediation interface registry
     reset_observable_remediation_interface_registry()
 
@@ -504,6 +508,9 @@ def global_function_setup(request):
 
     # restore the original global runtime settings
     set_global_runtime_settings(global_runtime_settings_copy)
+
+    clicker_timeline._DEPRECATED_REGISTRATIONS.clear()
+    clicker_timeline._DEPRECATED_REGISTRATIONS.update(clicker_registrations_copy)
 
     # reap anything the test forked and did not stop
     #
