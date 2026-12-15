@@ -11,6 +11,7 @@ from saq.detection_verdicts.query import list_alert_detection_points
 from saq.detection_verdicts.store import VerdictNotAllowed, clear_verdict, confirm_alert, set_verdict
 from saq.disposition import DISPOSITION_CLASS_FP, DISPOSITION_CLASS_TP, get_disposition_class, is_selectable_disposition
 from saq.logging import log_audit
+from saq.remediation.util import queue_alert_email_removals
 from saq.signature_tuning import request_tuning
 
 
@@ -57,6 +58,38 @@ def request_signature_tuning(alert_uuids: list[str], user_comment: str | None, f
     message = f"queued {len(result.signatures)} signatures for tuning"
     if result.alerts_without_detections:
         message += "; no signatures to tune on {}".format(", ".join(result.alerts_without_detections))
+    flash(message)
+
+
+def remediate_alert_emails(alert_uuids: list[str], disposition: str) -> None:
+    """Save and Remediate: queues the removal of every email in the alerts whose disposition was
+    just set (saq.remediation.util.queue_alert_email_removals). The button is offered for a tp
+    disposition only; the server holds to that too. A failure here leaves the disposition set,
+    so it is logged and flashed rather than raised."""
+    if get_disposition_class(disposition) != DISPOSITION_CLASS_TP:
+        flash(f"nothing was remediated: Save and Remediate is for a true positive disposition, not {disposition}")
+        return
+
+    if not alert_uuids:
+        return
+
+    try:
+        removals = queue_alert_email_removals(alert_uuids, current_user.id)
+    except Exception as e:
+        logging.exception("unable to queue the remediation of alerts %s: %s", ",".join(alert_uuids), e,
+                          extra={"alert_uuids": alert_uuids})
+        flash("the disposition was set, but remediation was not queued (review error logs)")
+        return
+
+    if removals.targets:
+        log_audit("user %s queued %d email removals for alerts %s", current_user.username, len(removals.targets),
+                  ",".join(alert_uuids), auth=current_user_auth(), alert_uuids=alert_uuids)
+
+    message = f"queued the removal of {removals.emails} emails"
+    if removals.skipped:
+        message += f"; {removals.skipped} emails already removed, being removed, or not in the mailbox"
+    if removals.unsupported:
+        message += f"; no remediator handles {removals.unsupported} emails"
     flash(message)
 
 @analysis.route('/set_disposition', methods=['POST'])
@@ -118,6 +151,9 @@ def set_disposition():
         if request.form.get("request_signature_tuning") and ownership.permitted \
                 and get_disposition_class(disposition) == DISPOSITION_CLASS_FP:
             request_signature_tuning(ownership.permitted, user_comment, request.form)
+
+        if request.form.get("remediate"):
+            remediate_alert_emails(ownership.permitted, disposition)
     except Exception as e:
         flash("unable to set disposition (review error logs)")
         logging.exception("unable to set disposition for {} alerts: {}".format(len(alert_uuids), e))

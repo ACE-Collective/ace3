@@ -159,7 +159,7 @@ $(document).ready(function() {
             action: "disposition",
             submit: document.getElementById("btn-disposition"),
         });
-        $("#btn-disposition-and-remediate").toggle(current_alert_remediable);
+        load_save_and_remediate([current_alert_uuid], current_alert_remediable);
     });
 
     // the one-click FP button submits the action bar straight away: ask first when another
@@ -296,11 +296,6 @@ $(document).ready(function() {
     $("#btn-open-event-modal").click(function(e) {
         // Inject the alert uuid into the event form for direct "Add to Event" (without disposition)
         $("#event-form").append('<input type="hidden" name="alert_uuids" value="' + current_alert_uuid + '" />');
-    });
-
-    // the form carries the alert_uuid (analysis/index.html's disposition_form block)
-    $("#btn-disposition-and-remediate").click(function(e) {
-        disposition_and_remediate([current_alert_uuid]);
     });
 
     // the page reloads to show the new owner, so a skipped alert is reported before it does

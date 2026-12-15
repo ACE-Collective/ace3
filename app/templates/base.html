@@ -342,7 +342,10 @@
                 <div class="modal-footer">
                     <button type="button" class="btn btn-outline-dark" data-bs-dismiss="modal">Nevermind</button>
                     <button type="submit" class="btn btn-outline-primary" id="btn-disposition">Save</button>
-                    <button type="button" class="btn btn-primary" id="btn-disposition-and-remediate" data-bs-dismiss="modal">Save and Remediate</button>
+                    {# Save, plus the removal of every email in the alerts (set_disposition's remediate
+                       field); shown for a tp disposition of alerts with email to remediate, with how
+                       many emails it would remove (sync_save_and_remediate() in static/js/remediation.js) #}
+                    <button type="submit" class="btn btn-primary" id="btn-disposition-and-remediate" name="remediate" value="1" style="display: none;" data-remediable="0">Save and Remediate <span id="save_and_remediate_count"></span></button>
                     <!--
                     <button type="button" class="btn btn-outline-primary" id="btn-save-to-event" style="display:none;" data-bs-toggle="modal" data-bs-dismiss="modal" data-bs-target="#event_modal">Save To Event</button>
                     -->
@@ -371,15 +374,16 @@
             syncSignatureTuning();
         });
         // the pages preselect a disposition as the dialog opens, without a change event
-        modal.on('shown.bs.modal', function(e) { if (e.target === this) { syncSignatureTuning(); } });
+        modal.on('shown.bs.modal', function(e) {
+            if (e.target === this) { syncSignatureTuning(); sync_save_and_remediate(); }
+        });
         modal.on('change', 'input[name=disposition], #request_signature_tuning', syncSignatureTuning);
+        modal.on('change', 'input[name=disposition]', sync_save_and_remediate);
 
         // the selection guard enables and disables Save; Save and Remediate follows it
         const save = document.getElementById('btn-disposition');
-        const save_and_remediate = document.getElementById('btn-disposition-and-remediate');
-        if (save && save_and_remediate) {
-            new MutationObserver(function() { save_and_remediate.disabled = save.disabled; })
-                .observe(save, {attributes: true, attributeFilter: ['disabled']});
+        if (save) {
+            new MutationObserver(sync_save_and_remediate).observe(save, {attributes: true, attributeFilter: ['disabled']});
         }
     });
     </script>

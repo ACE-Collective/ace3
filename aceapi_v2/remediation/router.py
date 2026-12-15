@@ -18,6 +18,8 @@ from aceapi_v2.dependencies import get_current_auth, require_permission
 from aceapi_v2.remediation import service
 from aceapi_v2.remediation.schemas import (
     REMEDIATION_ROW_CSV_FIELDS,
+    AlertEmailRemovalsPreview,
+    AlertEmailRemovalsRequest,
     QueueRemediationsRequest,
     RemediationHistoryEntry,
     RemediationListPage,
@@ -57,6 +59,17 @@ async def lookup_targets(
         return ListResponse(data=await run_db_in_thread(service.lookup_targets, body.alert_uuids))
 
     return ListResponse(data=await run_db_in_thread(service.lookup_observable_targets, body.observables))
+
+
+@router.post("/alert-email-removals/preview", response_model=AlertEmailRemovalsPreview)
+async def preview_alert_email_removals(
+    body: AlertEmailRemovalsRequest,
+    _: Annotated[ApiAuthResult, Depends(require_permission("remediation", "read"))],
+) -> AlertEmailRemovalsPreview:
+    """How many emails the disposition dialog's Save and Remediate would remove for these alerts:
+    every email in them that is not already removed, being removed, or out of the mailbox, each
+    counted once. A POST so that a long selection fits in the body."""
+    return await run_db_in_thread(service.preview_alert_email_removals, body.alert_uuids)
 
 
 #

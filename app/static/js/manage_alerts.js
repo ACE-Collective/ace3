@@ -321,11 +321,12 @@ $(document).ready(function() {
             submit: document.getElementById("btn-disposition"),
             on_deselect: deselect_alerts,
         });
-        // Save and Remediate only when a checked alert has email to remediate (data-remediable)
-        $("#btn-disposition-and-remediate").toggle(get_all_checked_alerts().some(function(uuid) {
-            const row = document.getElementById("alert_row_" + uuid);
-            return row !== null && row.dataset.remediable === "1";
-        }));
+        load_save_and_remediate_selection(document.getElementById("disposition_selection_guard"), true);
+    });
+
+    // the guard recomputes the alerts the disposition will change as the analyst uses it
+    $("#disposition_selection_guard").on("change click", function() {
+        load_save_and_remediate_selection(this, false);
     });
 
     // Triggered when the modal is shown
@@ -342,10 +343,12 @@ $(document).ready(function() {
             // If all the dispositions do not match, clear every radio button selection and hide the save to event button.
             $('input:radio[name=disposition]').each(function () { $(this).prop('checked', false); });
             hideSaveToEventButton();
+            sync_save_and_remediate();
         }
     });
 
-    $("#btn-disposition").click(function(e) {
+    // Save and Remediate submits the same form, with its remediate field
+    $("#btn-disposition, #btn-disposition-and-remediate").click(function(e) {
         // compile a list of all the alerts that are checked
         all_alert_uuids = get_all_checked_alerts();
         if (all_alert_uuids.length == 0) {
@@ -436,16 +439,6 @@ $(document).ready(function() {
             $("#event-form").append('<input type="hidden" name="disposition" value="' + disposition + '" />');
             $("#event-form").append('<input type="hidden" name="disposition_comment" value="' + disposition_comment + '" />');
         }
-    });
-
-    $("#btn-disposition-and-remediate").click(function(e) {
-        // set the disposition of selected alerts
-        all_alert_uuids = get_all_checked_alerts();
-        if (all_alert_uuids.length == 0) {
-            alert("You must select one or more alerts to disposition.");
-            return;
-        }
-        disposition_and_remediate_selection(all_alert_uuids);
     });
 
     $("#btn-realHours").click(function(e) {
