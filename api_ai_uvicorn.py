@@ -7,6 +7,7 @@ aceapi_ai.startup_checks run after environment initialization and abort the proc
 container holds no encryption capability, no GUI/node credentials, and no plaintext secret its
 query backends do not declare. See that module for the property being enforced.
 """
+import logging
 import os
 
 from saq.constants import ENV_ACE_LOG_CONFIG_PATH
@@ -24,13 +25,19 @@ elif not os.path.isabs(logging_config_path):
 
 initialize_environment(saq_home=saq_home, config_paths=None, logging_config_path=logging_config_path)
 
-# refuses to boot unless the container upholds the custody property; imported after environment
-# initialization because the checks read the loaded configuration
-from aceapi_ai.startup_checks import run_startup_checks
+# A failure from here on kills the worker at import and uvicorn starts another, which fails the
+# same way. The traceback would go only to stderr, which is not shipped, so it is logged first.
+try:
+    # refuses to boot unless the container upholds the custody property; imported after
+    # environment initialization because the checks read the loaded configuration
+    from aceapi_ai.startup_checks import run_startup_checks
 
-run_startup_checks()
+    run_startup_checks()
 
-from aceapi_ai.application import create_app
-from aceapi_v2.serving import serve_under
+    from aceapi_ai.application import create_app
+    from aceapi_v2.serving import serve_under
 
-application = serve_under("/ai/v1", create_app())
+    application = serve_under("/ai/v1", create_app())
+except Exception as e:
+    logging.exception("AI API failed to start: %s", e)
+    raise
