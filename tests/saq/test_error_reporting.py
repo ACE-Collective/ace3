@@ -12,6 +12,7 @@ from saq.error.reporting import (
     MAX_REMEMBERED_CAUSES,
     REPEAT_WINDOW_SECONDS,
     ErrorReportHandler,
+    log_error_report,
     log_loop_exception,
     log_peer_unavailable,
     write_error_report,
@@ -154,10 +155,12 @@ def _fail(message: str):
 
 @pytest.fixture
 def reported(monkeypatch) -> list[tuple[str, int]]:
-    """(exception text, repeats skipped before it) of each report the handler asked for."""
+    """(exception text, or log_error_report()'s cause, and repeats skipped before it) of each report the handler
+    asked for."""
     calls = []
     monkeypatch.setattr(saq.error.reporting, "write_error_report",
-                        lambda exc_info, record=None, skipped=0: calls.append((str(exc_info[1]), skipped)))
+                        lambda exc_info, record=None, skipped=0: calls.append(
+                            (str(exc_info[1]) if exc_info[0] else record.error_report_cause, skipped)))
     return calls
 
 
@@ -504,3 +507,62 @@ def test_log_peer_unavailable_client_error_during_shutdown(reports, monkeypatch,
     assert reports == []
     records = [r for r in caplog.records if r.getMessage().startswith("reading x")]
     assert [(r.levelno, r.getMessage()) for r in records] == [(logging.INFO, "reading x unavailable during shutdown: connect failed")]
+
+
+def _report_missing(item: str):
+    """Reports a module this node lacks for item, always from the same line."""
+    log_error_report(f"no module checks {item}", cause="no module checks urls", extra={"item": item})
+
+
+@pytest.mark.unit
+def test_log_error_report_reports_without_a_traceback(reports, caplog):
+    _report_missing("https://example.net/a")
+
+    (record,) = reports
+    assert (record.levelno, record.getMessage(), record.item) == (
+        logging.ERROR, "no module checks https://example.net/a", "https://example.net/a")
+    # the line that called it, not log_error_report(), is where it was logged and what the cause is keyed on
+    assert (record.pathname, record.funcName) == (__file__, "_report_missing")
+    assert record.exc_info is None
+    assert caplog.records[-1] is record
+
+
+@pytest.mark.unit
+def test_log_error_report_reports_a_cause_once_per_window(reported, clock):
+    _report_missing("https://example.net/a")
+    # another item with the same cause is a repeat
+    _report_missing("https://example.net/b")
+    log_error_report("the message is the cause by default")
+    assert reported == [("no module checks urls", 0), ("the message is the cause by default", 0)]
+
+    clock[0] += REPEAT_WINDOW_SECONDS
+    _report_missing("https://example.net/c")
+    assert reported[-1] == ("no module checks urls", 1)
+
+
+@pytest.mark.unit
+def test_log_error_report_report_contents():
+    enable_monitor_cache()
+    existing = set(os.listdir(_error_reporting_dir()))
+
+    _report_missing("report-contents-marker")
+
+    new_reports = []
+    for name in set(os.listdir(_error_reporting_dir())) - existing:
+        with open(os.path.join(_error_reporting_dir(), name)) as fp:
+            content = fp.read()
+        if "report-contents-marker" in content:
+            new_reports.append(content)
+
+    (content,) = new_reports
+    assert content.startswith("LOG MESSAGE\nno module checks report-contents-marker\n")
+    assert f"LOGGED AT {__file__}:" in content
+    assert "item=report-contents-marker" in content
+    assert "CAUSE\nno module checks urls\n" in content
+    assert "EXCEPTION" not in content
+
+    event = get_emitter().cache[MONITOR_ERROR_REPORT.path].value
+    assert event["message"] == "no module checks report-contents-marker"
+    assert event["exception"] == "no module checks urls"
+    assert event["exception_source"].startswith(f"{__file__}:")
+    assert event["stack_trace"] == ""

@@ -37,7 +37,7 @@ from tests.saq.alert_automation.conftest import (
     set_alert,
     sweep,
 )
-from tests.saq.helpers import alert_row, logged_with, make_simulated, the_error_with_traceback
+from tests.saq.helpers import alert_row, logged_with, make_simulated, the_error_with_traceback, the_reported_error
 
 pytestmark = pytest.mark.integration
 
@@ -370,10 +370,10 @@ def test_an_observable_with_no_remediation_target_is_logged_at_error(caplog):
 
     sweep(make_rule())
 
-    record = the_error_with_traceback(caplog, alert_uuid=alert_uuid, observable=f"{F_EMAIL_DELIVERY}:{DELIVERY_ALICE}")
+    record = the_reported_error(caplog, alert_uuid=alert_uuid, observable=f"{F_EMAIL_DELIVERY}:{DELIVERY_ALICE}")
     assert record.rule == RULE
-    # the error report groups by the exception's text, which names the type and not the observable
-    assert str(record.exc_info[1]) == f"no remediation target for {F_EMAIL_DELIVERY}"
+    # the error report groups by the cause, which names the type and not the observable
+    assert record.error_report_cause == f"no remediation target for {F_EMAIL_DELIVERY}"
     assert removals() == {}
     (run,) = runs(alert_uuid)
     assert _actions(run)[1]["detail"]["untargeted"] == [f"{F_EMAIL_DELIVERY}:{DELIVERY_ALICE}"]
@@ -587,7 +587,7 @@ def test_a_sweep_whose_run_another_sweep_took_over_logs_it_and_stops(hook_action
     monkeypatch.setattr(hook_action, "hook", taken_over)
     sweep(make_rule(actions=[{"type": "hook"}, {"type": "comment", "comment": "after"}]))
 
-    record = the_error_with_traceback(caplog, alert_uuid=alert_uuid, rule=RULE)
+    record = the_reported_error(caplog, alert_uuid=alert_uuid, rule=RULE)
     assert "another sweep claimed the run" in record.getMessage()
     assert comments(alert_uuid) == []
     (run,) = runs(alert_uuid)
@@ -643,7 +643,7 @@ def test_a_sweep_whose_unstarted_run_another_sweep_took_over_keeps_it_when_its_a
     monkeypatch.setattr(hook_action, "hook", taken_over_then_defers)
     sweep(make_rule(actions=[{"type": "hook"}, {"type": "comment", "comment": "after"}]))
 
-    record = the_error_with_traceback(caplog, alert_uuid=alert_uuid, rule=RULE)
+    record = the_reported_error(caplog, alert_uuid=alert_uuid, rule=RULE)
     assert "so it was not deleted" in record.getMessage()
     # the other sweep's run is kept, not deleted under it
     (run,) = runs(alert_uuid)
@@ -666,7 +666,7 @@ def test_a_pending_run_of_a_rule_whose_actions_changed_is_marked_failed(failing_
 
     sweep(make_rule(actions=after))
 
-    record = the_error_with_traceback(caplog, alert_uuid=alert_uuid, rule=RULE)
+    record = the_reported_error(caplog, alert_uuid=alert_uuid, rule=RULE)
     assert "was started for" in record.getMessage()
     assert comments(alert_uuid) == []
     (run,) = runs(alert_uuid)

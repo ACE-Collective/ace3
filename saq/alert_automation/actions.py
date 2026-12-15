@@ -1,6 +1,5 @@
 """The action types core ships (docs/ALERT_AUTOMATION.md, *Actions*)."""
 
-import logging
 from typing import Literal, Optional
 
 from pydantic import Field, field_validator
@@ -21,6 +20,7 @@ from saq.constants import DISPOSITION_OPEN, F_EMAIL_DELIVERY, parse_email_delive
 from saq.database.model import normalize_comment
 from saq.database.util.alert import add_alert_comment, get_alert_by_uuid, set_dispositions
 from saq.email import normalize_message_id
+from saq.error.reporting import log_error_report
 from saq.observables.type_hierarchy import get_type_hierarchy
 from saq.remediation.database import removal_covers
 from saq.remediation.target import RemediationTarget, get_observable_remediation_targets
@@ -124,15 +124,15 @@ class RemediateAction(AlertAutomationAction):
             if not observable_targets:
                 # ACE's removal is the backstop for an external product's; without a target there is none
                 untargeted.append(f"{observable.type}:{observable.value}")
-                # the exception gives the operator an error report, and names only the type, so there is
-                # one report per type every ten minutes rather than one per observable
-                logging.error(f"alert automation rule {context.rule_name}: no remediation target for "
-                              f"{observable.type} {observable.value} in alert {context.alert_uuid}, so ACE "
-                              f"can't remove it; check the remediation configuration for {observable.type}",
-                              exc_info=LookupError(f"no remediation target for {observable.type}"),
-                              extra={"rule": context.rule_name, "alert_uuid": context.alert_uuid,
-                                     "action": self.config.type, "mode": context.mode,
-                                     "observable": f"{observable.type}:{observable.value}"})
+                # the cause names only the type, so the operator gets one report per type every ten
+                # minutes rather than one per observable
+                log_error_report(f"alert automation rule {context.rule_name}: no remediation target for "
+                                 f"{observable.type} {observable.value} in alert {context.alert_uuid}, so ACE "
+                                 f"can't remove it; check the remediation configuration for {observable.type}",
+                                 cause=f"no remediation target for {observable.type}",
+                                 extra={"rule": context.rule_name, "alert_uuid": context.alert_uuid,
+                                        "action": self.config.type, "mode": context.mode,
+                                        "observable": f"{observable.type}:{observable.value}"})
             targets.extend(t for t in observable_targets if t not in targets)
 
         queued: list[str] = []
