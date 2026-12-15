@@ -25,6 +25,7 @@ from saq.constants import (
 )
 from saq.constants import AnalysisExecutionResult
 from saq.environment import get_base_dir, get_data_dir
+from saq.error.reporting import log_error_report
 from saq.filesystem.notification import FileWatcherMixin
 from saq.modules.config import AnalysisModuleConfig
 from saq.modules.context import AnalysisModuleContext
@@ -549,7 +550,7 @@ class AnalysisModule(FileWatcherMixin):
         """A tool this node cannot run in the sandbox is an operator's problem. It fails the same way on every
         file, and ErrorReportHandler writes its report once per cause, not once per file."""
         message = f"{self} cannot run {program} in the sandbox: {reason}"
-        logging.error("%s (on %s)", message, target, exc_info=RuntimeError(message), extra={"path": target})
+        log_error_report(f"{message} (on {target})", cause=message, extra={"path": target})
 
     def get_root(self) -> RootAnalysisInterface:
         """Get the root analysis interface from the dependency injection context."""

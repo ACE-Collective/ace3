@@ -706,9 +706,10 @@ def test_a_tool_that_cannot_run_is_reported_once(root_analysis, caplog, monkeypa
         assert module.run_sandboxed_tool([program], "second") is None
 
     records = [r for r in caplog.records if f"cannot run {program} in the sandbox" in r.getMessage()]
-    # an operator's problem, logged with its traceback on every file
+    # an operator's problem, logged at ERROR on every file, with a cause that leaves the file out
     assert [r.levelno for r in records] == [logging.ERROR, logging.ERROR]
-    assert all(r.exc_info for r in records)
+    assert records[0].error_report_cause == records[1].error_report_cause
+    assert "first" not in records[0].error_report_cause
     assert reason in records[0].getMessage()
     # and it fails the same way on every file, so it gets one error report
     assert reports == [records[0].getMessage()]

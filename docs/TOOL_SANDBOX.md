@@ -79,7 +79,8 @@ directory as hostile, as it did before.
   a program the sandbox cannot start (exit 125, 126 or 127 with no output), and a runtime it keeps
   from starting: the JVM, CoreCLR or OpenCV exits with its own start-up error (`startup_errors`) when a
   directory or library it needs is not readable. It is logged at ERROR
-  on every file, and `ErrorReportHandler` writes its error report once per module, program and reason
+  on every file through `log_error_report()`, whose cause leaves the file out, and
+  `ErrorReportHandler` writes its error report once per module, program and reason
   every ten minutes (`REPEAT_WINDOW_SECONDS` in `saq/error/reporting.py`).
 
 On a kernel older than 6.7 the TCP rule cannot be enforced and every tool fails. Set
