@@ -17,7 +17,7 @@ from saq.constants import ANALYSIS_MODE_CORRELATION, DIRECTIVE_CRAWL, DIRECTIVE_
 from saq.environment import get_base_dir
 from saq.modules import AnalysisModule
 from saq.modules.config import AnalysisModuleConfig
-from saq.modules.file_analysis import FileTypeAnalysis, OCRAnalyzer
+from saq.modules.file_analysis import FileHashAnalyzer, FileTypeAnalysis, OCRAnalyzer
 from saq.modules.file_analysis.html_js_extraction import HTMLJavaScriptExtractor
 from saq.modules.tool_version import file_content_version
 from saq.observables.file import FileObservable
@@ -634,7 +634,10 @@ class PhishkitAnalyzer(AnalysisModule):
                 logging.error(f"file {file_path} does not exist for {observable} job ID {analysis.job_id}")
                 continue
 
-            if os.path.basename(file_path) == "exit.code":
+            # Every file is identified by its path in the output dir, never its name: a download keeps
+            # the name the site gave it, so downloads/metrics.json or downloads/dom.html is a payload.
+            job_path = os.path.relpath(file_path, analysis.output_dir)
+            if job_path == "exit.code":
                 with open(file_path, "r") as fp:
                     raw_exit_code = fp.read().strip()
                 try:
@@ -643,13 +646,13 @@ class PhishkitAnalyzer(AnalysisModule):
                     # a hard-killed container can leave a non-numeric payload
                     # (e.g. "None"); don't let it abort result processing
                     logging.warning(f"non-integer exit.code {raw_exit_code!r} for {observable} job ID {analysis.job_id}")
-            elif os.path.basename(file_path) == "std.out":
+            elif job_path == "std.out":
                 with open(file_path, "r") as fp:
                     analysis.stdout = self._redact_proxy_credentials(fp.read())
-            elif os.path.basename(file_path) == "std.err":
+            elif job_path == "std.err":
                 with open(file_path, "r") as fp:
                     analysis.stderr = self._redact_proxy_credentials(fp.read())
-            elif os.path.basename(file_path) == "metrics.json":
+            elif job_path == "metrics.json":
                 try:
                     with open(file_path, "r") as fp:
                         analysis.metrics = json.load(fp)
@@ -672,7 +675,7 @@ class PhishkitAnalyzer(AnalysisModule):
                             logging.exception(f"failed to send metrics to fluent-bit for {observable}: {e}")
                 except Exception as e:
                     logging.exception(f"failed to read metrics.json for {observable}: {e}")
-            elif os.path.basename(file_path) == "proxy.json":
+            elif job_path == "proxy.json":
                 try:
                     with open(file_path, "r") as fp:
                         proxy_status = json.load(fp)
@@ -685,7 +688,7 @@ class PhishkitAnalyzer(AnalysisModule):
                 except Exception as e:
                     logging.exception(f"failed to read proxy.json for {observable}: {e}")
             else:
-                relative_path = os.path.join("phishkit", analysis.job_id, os.path.relpath(file_path, analysis.output_dir))
+                relative_path = os.path.join("phishkit", analysis.job_id, job_path)
                 file_observable = analysis.add_file_observable(file_path, relative_path)
                 if file_observable:
                     from saq.modules.file_analysis.pdf import PDFAnalyzer
@@ -694,10 +697,14 @@ class PhishkitAnalyzer(AnalysisModule):
                     file_observable.exclude_analysis(self)
                     file_observable.exclude_analysis(PDFAnalyzer)
                     #file_observable.add_directive(DIRECTIVE_EXCLUDE_ALL)
-                    if skip_screenshot_ocr and os.path.basename(file_path).startswith(SCREENSHOT_PREFIXES):
+                    # ACE built these bytes, so their hashes match nothing in a reputation service and
+                    # only spend lookups. Files extracted from the DOM are still hashed.
+                    if job_path in (DOM_NAME, RESPONSE_BODIES_NAME):
+                        file_observable.exclude_analysis(FileHashAnalyzer)
+                    if skip_screenshot_ocr and job_path.startswith(SCREENSHOT_PREFIXES):
                         logging.debug(f"skipping ocr for {file_path}: top level response is not a rendered page")
                         file_observable.exclude_analysis(OCRAnalyzer)
-                    if os.path.basename(file_path) == RESPONSE_BODIES_NAME:
+                    if job_path == RESPONSE_BODIES_NAME:
                         # A concatenation of captured bodies separated by MARKER URL
                         # lines -- a grep/yara corpus, not a document. libmagic sees the
                         # captured HTML in it and calls the whole thing text/html, so
@@ -713,7 +720,7 @@ class PhishkitAnalyzer(AnalysisModule):
                         # for a mixed corpus, and would route it to the JS deobfuscator.
                         logging.debug(f"excluding html js extraction from corpus {file_path}")
                         file_observable.exclude_analysis(HTMLJavaScriptExtractor)
-                    if os.path.basename(file_path) == TOP_LEVEL_SCRIPT_NAME:
+                    if job_path == TOP_LEVEL_SCRIPT_NAME:
                         # The scanner writes this when the scanned URL served a script
                         # rather than a page. Chrome displays such a response instead of
                         # executing it, so nothing requests the URLs staged inside it and
@@ -728,7 +735,7 @@ class PhishkitAnalyzer(AnalysisModule):
                         # dump every CDN/font/analytics URL into the alert.
                         logging.debug(f"extracting urls from top level script body {file_path}")
                         file_observable.add_directive(DIRECTIVE_EXTRACT_URLS)
-                    if os.path.basename(file_path) == DOM_NAME:
+                    if job_path == DOM_NAME:
                         dom_observable = file_observable
                     analysis.output_files.append(file_observable.file_path)
 
