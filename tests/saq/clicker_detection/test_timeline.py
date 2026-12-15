@@ -153,22 +153,23 @@ def test_gather_clicker_results_not_ran_when_no_provider_analysis():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("details, pending", [
-    ({"clicker_plan": ["first", "second"], "clicker_index": 1}, True),
-    ({"clicker_plan": ["first", "second"], "clicker_index": 2}, False),
+@pytest.mark.parametrize("details, completed, pending", [
+    ({"clicker_plan": ["first", "second"], "clicker_index": 1}, False, True),
+    ({"clicker_plan": ["first", "second"], "clicker_index": 2}, True, False),
+    # the engine closed it before its last search (a refused delay): it never runs the rest
+    ({"clicker_plan": ["first", "second"], "clicker_index": 1}, True, False),
     # a provider that publishes no plan has answered once its analysis exists
-    ({}, False),
+    ({}, False, False),
 ])
-def test_gather_clicker_results_pending_while_searches_remain(monkeypatch, details, pending):
+def test_gather_clicker_results_pending_while_searches_remain(details, completed, pending):
     class PlannedAnalysis:
         def __init__(self):
             self.details = details
+            self.completed = completed
 
         def get_clicker_events(self):
             return []
 
-    monkeypatch.setattr(
-        "saq.clicker_detection.timeline.REGISTERED_CLICKER_PROVIDERS", [PlannedAnalysis]
-    )
-    results = gather_clicker_results(_FakeRoot({PlannedAnalysis: [PlannedAnalysis()]}))
+    _providing(PlannedAnalysis)
+    results = gather_clicker_results(_FakeRoot(PlannedAnalysis()))
     assert results.pending is pending

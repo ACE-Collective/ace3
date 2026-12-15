@@ -155,7 +155,8 @@ Once an action of a run has finished, the alert is in the state the run put it i
 that run's later actions skips the OPEN guard. A run with a held action whose alert someone else
 has dispositioned skips the held actions, whoever owns the alert, with the reason "the alert's
 disposition is now X". Those actions waited to make the alert safe to close, and someone already
-closed it.
+closed it. The ownership guard still applies: a pending run on an alert an analyst owns, or on an
+alert that was deleted, is left as it is, and each sweep logs that at INFO.
 
 ## Clicker gate
 
@@ -177,9 +178,13 @@ this, in order:
    and the detection's description.
 4. The lure module asked for a clicker check (`check_clickers_primary`, docs/LURE_URL.md) and the
    check has not answered. A check whose searches are still running holds the disposition. A
-   check that timed out, errored, whose module failed, or that never ran skips it. A check that
-   never ran means no clicker module checks `url` observables on the node, so it is also logged
-   at ERROR with a traceback, `alert_uuid`, `observable_uuid` and `url`.
+   check that timed out or errored skips it, and so does one the engine completed before its last
+   search (it refused a delay, the module raised, or its worker died), one whose module failed
+   before it created its analysis (the failure the engine recorded, crash_id included, is the
+   reason), one whose results can't be read, and one that never ran. A check that never ran means
+   no clicker module checks `url` observables on the node, so it is also logged at ERROR through
+   `log_error_report()`, with `alert_uuid`, `observable_uuid` and `url`, and reported once per
+   ten minutes whatever the URL.
 
 The gate returns the `alerts.version` it read before it loaded the tree. Every sync rotates the
 version, so `still_clear()`, run under the row lock, catches a sync that landed after the gate
@@ -201,9 +206,7 @@ searches are still running. An action that the gate held or skipped has `gate: t
 
 Automation can't close an alert before ACE's own clicker check answers. A click found on an
 alert that automation closed can only come from a check an analyst started after the close. That
-analyst is on the alert page, where the detection and the URL Clicks card show the click. The ownership guard still applies: a pending run on
-an alert an analyst owns, or on an alert that was deleted, is left as it is, and each sweep logs
-that at INFO.
+analyst is on the alert page, where the detection and the URL Clicks card show the click.
 
 ## Runs and modes
 

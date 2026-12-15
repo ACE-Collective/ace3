@@ -27,6 +27,8 @@ from typing import TYPE_CHECKING, Optional, Protocol, Union, runtime_checkable
 from saq.analysis.module_path import IS_MODULE_PATH, SPLIT_MODULE_PATH
 from saq.configuration.config import get_config
 
+from saq.analysis.module_path import SPLIT_MODULE_PATH
+
 
 if TYPE_CHECKING:
     from saq.analysis.observable import Observable
@@ -148,14 +150,28 @@ class ClickerResults:
     empty event list as 'no clicks found'."""
 
 
-def _searches_remaining(analysis) -> bool:
-    """Whether a loaded clicker provider analysis still has searches to run. The analysis exists
-    from its first search on (#1176), so its existence says nothing about whether it answered;
-    ClickerDetectionMixin records its plan before it first saves. A provider that publishes no
-    plan has nothing left once its analysis exists."""
+def _plan_unfinished(analysis) -> bool:
+    """Whether a loaded clicker provider analysis has searches in its plan it has not run. The
+    analysis exists from its first search on (#1176), so its existence says nothing about whether it
+    answered; ClickerDetectionMixin records its plan before it first saves. A provider that
+    publishes no plan has nothing left once its analysis exists."""
     details = getattr(analysis, "details", None) or {}
     plan = details.get("clicker_plan")
     return plan is not None and details.get("clicker_index", 0) < len(plan)
+
+
+def _searches_remaining(analysis) -> bool:
+    """Whether a clicker provider analysis is still running its searches. One the engine completed
+    with searches left (a refused delay, a module that raised, a worker that died) never runs them."""
+    return _plan_unfinished(analysis) and not getattr(analysis, "completed", False)
+
+
+def _failed_providers(root: "RootAnalysis", observable: "Observable") -> list[str]:
+    """The failures the engine recorded in the root for a clicker module on the observable, which it
+    does when the module raised or its worker died before it created its analysis."""
+    return [f"{SPLIT_MODULE_PATH(module_path)[1]}: {message or 'failed'}"
+            for module_path, message in root.analysis_failures_of(observable).items()
+            if is_clicker_provider(module_path)]
 
 
 @dataclass(frozen=True)
@@ -167,10 +183,9 @@ class ClickerCheckState:
 def clicker_check_state(root: "RootAnalysis", observable: "Observable") -> ClickerCheckState:
     """What the clicker checks of one observable came to. Read it once the alert's analysis has
     settled: before that, a check with no analysis yet reads as not_run rather than pending."""
-    failed = [SPLIT_MODULE_PATH(module_path)[1] for module_path, failures in (root.analysis_failures or {}).items()
-              if is_clicker_provider(module_path) and f"{observable.type}:{observable.value}" in failures]
+    failed = _failed_providers(root, observable)
     if failed:
-        return ClickerCheckState(CHECK_FAILED, f"{', '.join(failed)} failed")
+        return ClickerCheckState(CHECK_FAILED, "; ".join(failed))
 
     analyses = [analysis for analysis in observable.all_analysis if is_clicker_provider(analysis)]
     if not analyses:
@@ -192,6 +207,8 @@ def clicker_check_state(root: "RootAnalysis", observable: "Observable") -> Click
 
         if analysis.error:
             errors.append(str(analysis.error))
+        elif _plan_unfinished(analysis):
+            errors.append(f"{type(analysis).__name__}: stopped before its last search")
 
     if errors:
         return ClickerCheckState(CHECK_FAILED, "; ".join(errors))
