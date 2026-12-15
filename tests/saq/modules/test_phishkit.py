@@ -10,7 +10,7 @@ import pytest
 from urlfinderlib import find_urls
 
 from saq.configuration.config import get_analysis_module_config
-from saq.constants import ANALYSIS_MODE_CORRELATION, ANALYSIS_MODULE_HTML_JS_EXTRACTION, ANALYSIS_MODULE_OCR, ANALYSIS_MODULE_PHISHKIT_ANALYZER, DIRECTIVE_CRAWL, DIRECTIVE_EXTRACT_URLS, DIRECTIVE_RENDER, DIRECTIVE_YARA_META_PREFIX, F_FILE, F_URL, R_DOWNLOADED_FROM, AnalysisExecutionResult
+from saq.constants import ANALYSIS_MODE_CORRELATION, ANALYSIS_MODULE_FILE_HASH_ANALYZER, ANALYSIS_MODULE_HTML_JS_EXTRACTION, ANALYSIS_MODULE_OCR, ANALYSIS_MODULE_PHISHKIT_ANALYZER, DIRECTIVE_CRAWL, DIRECTIVE_EXTRACT_URLS, DIRECTIVE_RENDER, DIRECTIVE_YARA_META_PREFIX, F_FILE, F_URL, R_DOWNLOADED_FROM, AnalysisExecutionResult
 from saq.modules.phishkit import (
     PhishkitAnalysis,
     PhishkitAnalyzer,
@@ -26,9 +26,10 @@ from saq.modules.phishkit import (
     OCR_SKIP_CONTENT_TYPES,
     RESPONSE_BODIES_NAME,
     SCAN_TYPE_URL,
-    SCAN_TYPE_FILE
+    SCAN_TYPE_FILE,
+    TOP_LEVEL_SCRIPT_NAME,
 )
-from saq.modules.file_analysis import FileTypeAnalysis, OCRAnalyzer
+from saq.modules.file_analysis import FileHashAnalyzer, FileTypeAnalysis, OCRAnalyzer
 from saq.modules.file_analysis.html_js_extraction import HTMLJavaScriptExtractor
 import saq.phishkit
 from saq.analysis.blob_store import LocalHardlinkBlobStore, LocalHardlinkBlobStoreConfig
@@ -773,6 +774,8 @@ def test_phishkit_analyzer_continue_analysis_success(monkeypatch, test_context):
 
     # Create temporary files for test
     with tempfile.TemporaryDirectory() as temp_dir:
+        # scan results always sit under output_dir (saq.phishkit._copy_files)
+        analysis.output_dir = temp_dir
         # Create mock output files
         exit_code_file = os.path.join(temp_dir, "exit.code")
         stdout_file = os.path.join(temp_dir, "std.out")
@@ -1455,6 +1458,8 @@ def test_phishkit_analyzer_continue_analysis_redacts_proxy_from_stdout(monkeypat
     url_observable.add_analysis(analysis)
 
     with tempfile.TemporaryDirectory() as temp_dir:
+        # scan results always sit under output_dir (saq.phishkit._copy_files)
+        analysis.output_dir = temp_dir
         exit_code_file = os.path.join(temp_dir, "exit.code")
         stdout_file = os.path.join(temp_dir, "std.out")
         stderr_file = os.path.join(temp_dir, "std.err")
@@ -1875,8 +1880,9 @@ def _html_js_extraction_excluded(observable):
         HTMLJavaScriptExtractor(get_analysis_module_config(ANALYSIS_MODULE_HTML_JS_EXTRACTION)))
 
 
-def _run_continue_analysis_with_screenshots(monkeypatch, tmp_path, content_type, extra_artifacts=None):
-    """Runs continue_analysis over a fake job dir and returns {basename: file_observable}."""
+def _run_continue_analysis_with_screenshots(monkeypatch, tmp_path, content_type, extra_artifacts=None, key_by_job_path=False):
+    """Runs continue_analysis over a fake job dir and returns {basename: file_observable},
+    or {path in the job dir: file_observable} with key_by_job_path."""
     root = create_root_analysis(analysis_mode="test_single")
     root.initialize_storage()
 
@@ -1889,6 +1895,7 @@ def _run_continue_analysis_with_screenshots(monkeypatch, tmp_path, content_type,
     scan_results = []
     for name in artifacts:
         path = os.path.join(output_dir, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as fp:
             fp.write("content")
         scan_results.append(path)
@@ -1909,7 +1916,51 @@ def _run_continue_analysis_with_screenshots(monkeypatch, tmp_path, content_type,
     result = analyzer.continue_analysis(url_observable, analysis)
     assert result == AnalysisExecutionResult.COMPLETED
 
+    if key_by_job_path:
+        return {os.path.relpath(o.file_path, os.path.join("phishkit", analysis.job_id)): o
+                for o in analysis.observables if o.type == F_FILE}
+
     return {os.path.basename(o.full_path): o for o in analysis.observables if o.type == F_FILE}
+
+
+def _file_hash_excluded(observable):
+    """is_excluded() takes a module instance, not a type."""
+    return observable.is_excluded(FileHashAnalyzer(get_analysis_module_config(ANALYSIS_MODULE_FILE_HASH_ANALYZER)))
+
+
+@pytest.mark.integration
+def test_phishkit_own_output_is_not_hashed(monkeypatch, tmp_path):
+    """dom.html and the response body corpus are bytes ACE built, so their hashes only spend
+    reputation lookups. The bytes the target served are still hashed, including a download the
+    site named dom.html."""
+    observables = _run_continue_analysis_with_screenshots(
+        monkeypatch, tmp_path, "text/html",
+        extra_artifacts=[RESPONSE_BODIES_NAME, TOP_LEVEL_SCRIPT_NAME, "downloads/payload.exe", "downloads/dom.html"],
+        key_by_job_path=True)
+
+    for name in ("dom.html", RESPONSE_BODIES_NAME):
+        assert _file_hash_excluded(observables[name]), f"{name} should not be hashed"
+
+    for name in (TOP_LEVEL_SCRIPT_NAME, "downloads/payload.exe", "downloads/dom.html"):
+        assert not _file_hash_excluded(observables[name]), f"{name} should be hashed"
+
+
+@pytest.mark.integration
+def test_phishkit_download_named_like_scanner_output_is_a_payload(monkeypatch, tmp_path):
+    """A download keeps the name the site gave it. One named like a file the scanner writes must
+    still become a hashed file observable, with none of that file's special handling."""
+    names = ["exit.code", "std.out", "std.err", "metrics.json", "proxy.json",
+             RESPONSE_BODIES_NAME, TOP_LEVEL_SCRIPT_NAME, "screenshot.png"]
+    observables = _run_continue_analysis_with_screenshots(
+        monkeypatch, tmp_path, "application/javascript",
+        extra_artifacts=[f"downloads/{name}" for name in names], key_by_job_path=True)
+
+    for name in names:
+        download = observables[f"downloads/{name}"]
+        assert not _file_hash_excluded(download), f"downloads/{name} should be hashed"
+        assert not _html_js_extraction_excluded(download)
+        assert not _ocr_excluded(download)
+        assert not download.has_directive(DIRECTIVE_EXTRACT_URLS)
 
 
 @pytest.mark.integration
@@ -2005,7 +2056,7 @@ def test_phishkit_response_bodies_excluded_from_html_js_extraction(monkeypatch, 
     assert not _html_js_extraction_excluded(observables["dom.html"])
 
 
-def _scan_with_metrics(monkeypatch, temp_dir, scanned_url, metrics):
+def _scan_with_metrics(monkeypatch, temp_dir, scanned_url, metrics, extra_files=()):
     root = create_root_analysis(analysis_mode='test_single')
     root.initialize_storage()
     url_observable = root.add_observable_by_spec(F_URL, scanned_url)
@@ -2020,6 +2071,12 @@ def _scan_with_metrics(monkeypatch, temp_dir, scanned_url, metrics):
     with open(exit_code_file, "w") as f:
         f.write("0")
     output_files = [exit_code_file, dom_file]
+    for name in extra_files:
+        path = os.path.join(temp_dir, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(f"payload {name}\n")
+        output_files.append(path)
     if metrics is not None:
         metrics_file = os.path.join(temp_dir, "metrics.json")
         with open(metrics_file, "w") as f:
@@ -2034,7 +2091,8 @@ def _scan_with_metrics(monkeypatch, temp_dir, scanned_url, metrics):
         context=create_test_context(root=root))
     assert analyzer.continue_analysis(url_observable, analysis) == AnalysisExecutionResult.COMPLETED
 
-    dom_observable = next(o for o in analysis.observables if o.type == F_FILE and o.file_name == "dom.html")
+    dom_observable = next(o for o in analysis.observables
+                          if o.type == F_FILE and o.file_path == os.path.join("phishkit", analysis.job_id, "dom.html"))
     return url_observable, dom_observable
 
 
@@ -2053,6 +2111,21 @@ def test_phishkit_dom_downloaded_from_document_url(monkeypatch, test_context):
         assert relationship.target.type == F_URL
         assert relationship.target.value == "https://landing.example.com/page/#token=dGVzdA=="
         assert relationship.target.display_type.startswith("Phishkit Document URL")
+
+
+@pytest.mark.unit
+def test_phishkit_document_url_links_the_dom_not_a_download_named_dom_html(monkeypatch, test_context):
+    """A download keeps the name the site gave it. One named dom.html, listed after the
+    real DOM as os.walk lists downloads/, must not take the page's location."""
+    with tempfile.TemporaryDirectory() as temp_dir:
+        url_observable, dom_observable = _scan_with_metrics(
+            monkeypatch, temp_dir, "https://landing.example.com/page",
+            {"document_url": "https://landing.example.com/page"}, extra_files=["downloads/dom.html"])
+
+        assert dom_observable.get_relationship_by_type(R_DOWNLOADED_FROM).target is url_observable
+        analysis = url_observable.get_and_load_analysis(PhishkitAnalysis)
+        (download,) = [o for o in analysis.observables if o.type == F_FILE and o.file_path.endswith("downloads/dom.html")]
+        assert download.get_relationship_by_type(R_DOWNLOADED_FROM) is None
 
 
 @pytest.mark.unit
