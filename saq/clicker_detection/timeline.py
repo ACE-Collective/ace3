@@ -11,7 +11,8 @@ Three pieces, mirroring ``saq.remediation.timeline``:
 - ``ClickerEvent``: a source-agnostic record of one observed click.
 - ``ClickerEventProvider``: the duck-typed protocol an Analysis implements.
 - ``gather_clicker_events()``: walks an alert's analysis tree and returns all events
-  from all registered providers, sorted by timestamp ascending.
+  from every provider the ``clicker_detection.providers`` config names, sorted by timestamp
+  ascending.
 
 The aggregator is intentionally tolerant: any provider exception or unparseable event
 is logged and skipped so a misbehaving source cannot prevent the alert page from
@@ -21,7 +22,10 @@ rendering.
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import logging
-from typing import TYPE_CHECKING, Optional, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Optional, Protocol, Union, runtime_checkable
+
+from saq.analysis.module_path import IS_MODULE_PATH, SPLIT_MODULE_PATH
+from saq.configuration.config import get_config
 
 
 if TYPE_CHECKING:
@@ -72,35 +76,51 @@ class ClickerEvent:
 class ClickerEventProvider(Protocol):
     """Protocol an Analysis implements to publish events into the URL Clicks view.
 
-    Provider classes call ``register_clicker_event_provider()`` once at import time.
-    The aggregator looks them up by class type via ``RootAnalysis.get_analysis_by_type()``,
-    which is bounded by the number of registered providers (a handful) rather than the
-    size of the alert tree.
+    A provider class is listed in the ``clicker_detection.providers`` config, so a process can
+    tell one by its name (is_clicker_provider()) without importing its module.
     """
 
     def get_clicker_events(self) -> list["ClickerEvent"]: ...
 
 
-# Registered Analysis subclasses that publish ClickerEvents. Modules call
-# ``register_clicker_event_provider(cls)`` at import time. The aggregator only inspects
-# (and only loads details for) instances of these classes.
-REGISTERED_CLICKER_PROVIDERS: list[type] = []
+# the classes integrations not yet updated register at import; deprecated, removed a release after
+# clicker_detection.providers replaced them
+_DEPRECATED_REGISTRATIONS: set[tuple[str, str]] = set()
 
 
 def register_clicker_event_provider(analysis_class: type) -> None:
-    """Register an Analysis subclass that produces ``ClickerEvent`` objects.
+    """Deprecated: list the class in clicker_detection.providers in the integration's config instead.
+    It still counts as a provider in the processes that imported it."""
+    key = (analysis_class.__module__, analysis_class.__qualname__)
+    if key not in _DEPRECATED_REGISTRATIONS:
+        _DEPRECATED_REGISTRATIONS.add(key)
+        logging.warning(f"register_clicker_event_provider({analysis_class.__qualname__}) is deprecated and will be "
+                        f"removed: list python_module {key[0]}, python_class {key[1]} under "
+                        f"clicker_detection.providers in the integration's config")
 
-    Idempotent: calling twice with the same class is a no-op.
-    """
-    if analysis_class not in REGISTERED_CLICKER_PROVIDERS:
-        REGISTERED_CLICKER_PROVIDERS.append(analysis_class)
+
+def is_clicker_provider(target: Union[object, type, str]) -> bool:
+    """Whether target, an Analysis, its class or a MODULE_PATH (with or without its instance), is
+    one the clicker_detection.providers config names. Compared by name, so nothing is imported:
+    a module path read from an alert's analysis failures says what it is."""
+    if isinstance(target, str):
+        if not IS_MODULE_PATH(target):
+            return False
+        module_name, class_name, _instance = SPLIT_MODULE_PATH(target)
+    else:
+        cls = target if isinstance(target, type) else type(target)
+        module_name, class_name = cls.__module__, cls.__qualname__
+
+    return (module_name, class_name) in _DEPRECATED_REGISTRATIONS or any(
+        provider.python_module == module_name and provider.python_class == class_name
+        for provider in get_config().clicker_detection.providers)
 
 
 @dataclass
 class ClickerResults:
     """Aggregated state of clicker detection for an alert, for the URL Clicks view.
 
-    Distinguishes "ran but found nothing" from "never ran": ``ran`` is True whenever a registered
+    Distinguishes "ran but found nothing" from "never ran": ``ran`` is True whenever a configured
     clicker-provider analysis exists in the tree, regardless of how many events it produced. That
     lets the UI render the URL Clicks card (so analysts can see the searches were performed and came
     back clean) only when detection actually ran.
@@ -110,14 +130,14 @@ class ClickerResults:
     """All ClickerEvents from all providers, sorted by timestamp ascending (None last)."""
 
     ran: bool = False
-    """True if at least one registered clicker-provider analysis is present in the tree."""
+    """True if at least one clicker-provider analysis is present in the tree."""
 
     errors: list[str] = field(default_factory=list)
     """Per-source search error messages, so the UI can show 'a search errored' vs 'ran clean'."""
 
 
 def gather_clicker_results(root: "RootAnalysis") -> ClickerResults:
-    """Collect clicker detection state for an alert from all registered providers.
+    """Collect clicker detection state for an alert from every configured provider.
 
     Returns a :class:`ClickerResults` with events sorted by ``timestamp`` ascending (events lacking
     a timestamp sort to the end), whether any provider analysis ran, and any per-source errors.
@@ -126,49 +146,53 @@ def gather_clicker_results(root: "RootAnalysis") -> ClickerResults:
     ran = False
     errors: list[str] = []
 
-    for provider_class in REGISTERED_CLICKER_PROVIDERS:
-        for analysis in root.get_analysis_by_type(provider_class):
-            # The analysis exists, so detection ran for this observable — record that even if
-            # loading its details fails below.
-            ran = True
+    # one pass over the tree, as get_analysis_by_type() makes for each class
+    for analysis in root.all_analysis:
+        if not is_clicker_provider(analysis):
+            continue
 
-            loader = getattr(analysis, "load_details", None)
-            if callable(loader):
-                try:
-                    loader()
-                except Exception:
-                    logging.exception(
-                        "load_details() failed for clicker event provider %s; skipping",
-                        provider_class.__name__,
-                    )
-                    continue
+        provider_class = type(analysis)
+        # The analysis exists, so detection ran for this observable — record that even if
+        # loading its details fails below.
+        ran = True
 
-            error_getter = getattr(analysis, "get_clicker_error", None)
-            if callable(error_getter):
-                try:
-                    error = error_getter()
-                except Exception:
-                    error = None
-                if error:
-                    errors.append(error)
-
+        loader = getattr(analysis, "load_details", None)
+        if callable(loader):
             try:
-                produced = analysis.get_clicker_events() or []
+                loader()
             except Exception:
                 logging.exception(
-                    "clicker event provider %s raised; skipping",
+                    "load_details() failed for clicker event provider %s; skipping",
                     provider_class.__name__,
                 )
                 continue
 
-            for event in produced:
-                if isinstance(event, ClickerEvent):
-                    events.append(event)
-                else:
-                    logging.warning(
-                        "clicker event provider %s returned non-ClickerEvent %r; skipping",
-                        provider_class.__name__, type(event).__name__,
-                    )
+        error_getter = getattr(analysis, "get_clicker_error", None)
+        if callable(error_getter):
+            try:
+                error = error_getter()
+            except Exception:
+                error = None
+            if error:
+                errors.append(error)
+
+        try:
+            produced = analysis.get_clicker_events() or []
+        except Exception:
+            logging.exception(
+                "clicker event provider %s raised; skipping",
+                provider_class.__name__,
+            )
+            continue
+
+        for event in produced:
+            if isinstance(event, ClickerEvent):
+                events.append(event)
+            else:
+                logging.warning(
+                    "clicker event provider %s returned non-ClickerEvent %r; skipping",
+                    provider_class.__name__, type(event).__name__,
+                )
 
     # Sort by click time ascending; events without a timestamp slot to the bottom.
     _MAX = datetime.max.replace(tzinfo=timezone.utc)
@@ -183,7 +207,7 @@ def gather_clicker_results(root: "RootAnalysis") -> ClickerResults:
 
 
 def gather_clicker_events(root: "RootAnalysis") -> list[ClickerEvent]:
-    """Collect every ClickerEvent for an alert, from all registered providers.
+    """Collect every ClickerEvent for an alert, from every configured provider.
 
     Returns events sorted by ``timestamp`` ascending; events lacking a timestamp sort
     to the end. Thin wrapper over :func:`gather_clicker_results` for callers that only need events.

@@ -5,7 +5,6 @@ and the Splunk clicker searches (GET .../clicker-searches)."""
 import logging
 import uuid
 from types import SimpleNamespace
-from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -14,6 +13,7 @@ from pydantic import ValidationError
 
 from saq.analysis.root import load_root
 from saq.configuration.config import get_analysis_module_config, get_config, get_splunk_config
+from saq.configuration.schema import ClickerProviderConfig
 from saq.constants import (
     ANALYSIS_MODE_CORRELATION,
     DIRECTIVE_CLICKER_DETECTION,
@@ -186,8 +186,9 @@ class TestRequests:
         root.save()
 
         # DeclaredNoProduceAnalysis stands in for a clicker provider's analysis
-        with patch("aceapi_v2.alerts.service.REGISTERED_CLICKER_PROVIDERS", [DeclaredNoProduceAnalysis]):
-            response = await client.post(_path(alert.uuid, alert.observables.url.uuid, "check-for-clickers"))
+        get_config().clicker_detection.providers = [ClickerProviderConfig(
+            python_module=DeclaredNoProduceAnalysis.__module__, python_class=DeclaredNoProduceAnalysis.__qualname__)]
+        response = await client.post(_path(alert.uuid, alert.observables.url.uuid, "check-for-clickers"))
 
         assert response.status_code == 202
         url = load_root(alert.storage_dir).get_observable(alert.observables.url.uuid)

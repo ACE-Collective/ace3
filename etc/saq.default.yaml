@@ -2605,6 +2605,13 @@ analysis_module_clicker_detection_splunk:
   source: splunk
   config_path: etc/clicker_detection.yaml
 
+# the Analysis classes whose results are clicker detection: the URL Clicks card, "Check for clickers" and
+# alert automation read them. integrations append their own (lists append when config files merge)
+clicker_detection:
+  providers:
+    - python_module: saq.modules.clicker_detection
+      python_class: SplunkClickerDetectionAnalysis
+
 module_group_correlation:
   name: correlation
   modules:

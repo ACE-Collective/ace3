@@ -23,7 +23,6 @@ from saq.clicker_detection.analyzer import (
     ClickerDetectionMixin,
 )
 from saq.clicker_detection.config import splunk_value_expansion
-from saq.clicker_detection.timeline import register_clicker_event_provider
 from saq.modules.api_analysis import BaseAPIAnalysisPresenter
 from saq.modules.config import AnalysisModuleConfig
 from saq.modules.splunk import SplunkAPIAnalysis, SplunkAPIAnalyzer, SplunkAPIAnalyzerConfig
@@ -67,4 +66,3 @@ class SplunkClickerDetectionAnalyzer(ClickerDetectionMixin, SplunkAPIAnalyzer):
 
 
 register_analysis_presenter(SplunkClickerDetectionAnalysis, BaseAPIAnalysisPresenter)
-register_clicker_event_provider(SplunkClickerDetectionAnalysis)
