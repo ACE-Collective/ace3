@@ -150,3 +150,28 @@ def test_gather_clicker_results_not_ran_when_no_provider_analysis():
     assert results.errors == []
 
 
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("details, delayed, pending", [
+    # waiting on a delay between its searches
+    ({"clicker_plan": ["first", "second"], "clicker_index": 1}, True, True),
+    ({"clicker_plan": ["first", "second"], "clicker_index": 2}, False, False),
+    # the engine stopped waiting on it before its last search (a refused delay, an aborted pass, a
+    # resumed pass that ended without it): it never runs the rest
+    ({"clicker_plan": ["first", "second"], "clicker_index": 1}, False, False),
+    # a provider that publishes no plan has answered once its analysis exists
+    ({}, False, False),
+])
+def test_gather_clicker_results_pending_while_searches_remain(details, delayed, pending):
+    class PlannedAnalysis:
+        def __init__(self):
+            self.details = details
+            self.delayed = delayed
+
+        def get_clicker_events(self):
+            return []
+
+    _providing(PlannedAnalysis)
+    results = gather_clicker_results(_FakeRoot(PlannedAnalysis()))
+    assert results.pending is pending

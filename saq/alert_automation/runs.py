@@ -40,7 +40,8 @@ class Run:
     mode: str
     status: str
     evidence: dict
-    # one dict per action of the rule, in its order: type, status, attempts, detail, reason
+    # one dict per action of the rule, in its order: type, status, attempts, detail, reason, and held
+    # (true) while the clicker gate holds the action
     actions: list[dict]
     insert_date: Optional[datetime] = None
     # the version this sweep claimed, or read when it has not claimed the run
@@ -170,6 +171,33 @@ def alert_states(alert_uuids: list[str]) -> dict[str, AlertState]:
                 for alert_uuid, disposition, owner_id, disposition_user_id in session.execute(
                     select(Alert.uuid, Alert.disposition, Alert.owner_id, Alert.disposition_user_id)
                     .where(Alert.uuid.in_(alert_uuids)))}
+
+
+@dataclass(frozen=True)
+class GateNotice:
+    """An action of an enforce run that the clicker gate held or skipped, for the alert page."""
+    rule_name: str
+    action: str
+    held: bool
+    reason: Optional[str]
+
+
+def gate_notices(alert_uuid: str) -> list[GateNotice]:
+    """What the clicker gate is holding back, or kept from happening, on the alert."""
+    with private_transaction() as session:
+        rows = session.execute(
+            select(AlertAutomationRun.rule_name, AlertAutomationRun.actions)
+            .where(AlertAutomationRun.alert_uuid == alert_uuid, AlertAutomationRun.mode == "enforce")
+            .order_by(AlertAutomationRun.id)).all()
+
+    notices = []
+    for rule_name, actions in rows:
+        for record in json.loads(actions):
+            held = bool(record.get("held")) and record["status"] == ACTION_PENDING
+            if (record.get("detail") or {}).get("gate") and (held or record["status"] == ACTION_SKIPPED):
+                notices.append(GateNotice(rule_name, record["type"], held, record.get("reason")))
+
+    return notices
 
 
 def list_runs(rule_name: Optional[str] = None, mode: Optional[str] = None, since: Optional[datetime] = None,

@@ -103,6 +103,13 @@ crawl_runner_up_within:
 # a candidate needs at least this score to be called the primary lure URL
 min_primary_score: 1
 
+# check for clickers on the primary lure URL of each email that carries no other email (in a
+# reported phish, the carried email's), as the "Check for clickers" action does. Needs an enabled
+# clicker detection module with a search for url observables. Alert automation does not
+# disposition the alert until every such check has answered, and never does when one failed or
+# found a click (a hit as the clicker search's on_hit defines it)
+check_clickers_primary: false
+
 weights:
   # decoded from a QR code
   qr: 35

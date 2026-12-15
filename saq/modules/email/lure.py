@@ -16,7 +16,7 @@ from urlfinderlib.url import URL
 from saq.analysis.analysis import Analysis
 from saq.analysis.observable import Observable
 from saq.analysis.root import RootAnalysis
-from saq.constants import DIRECTIVE_CRAWL, F_FILE, F_URL, AnalysisExecutionResult
+from saq.constants import DIRECTIVE_CLICKER_DETECTION, DIRECTIVE_CRAWL, F_FILE, F_URL, AnalysisExecutionResult
 from saq.email import get_email_domain, normalize_email_address
 from saq.modules import AnalysisModule
 from saq.modules.config import AnalysisModuleConfig
@@ -36,6 +36,9 @@ KEY_HAS_INNER_EMAIL = "has_inner_email"
 KEY_SUBJECT = "subject"
 # why there is no primary: NO_HTTP_URLS or BELOW_MIN_PRIMARY_SCORE, None when there is one
 KEY_NO_LURE_REASON = "no_lure_reason"
+# the uuids of the URLs this module asked the clicker modules to check (check_clickers_primary);
+# alert automation holds the alert's disposition until each check answers
+KEY_CLICKER_CHECKED = "clicker_checked"
 NO_HTTP_URLS = "no_http_urls"
 BELOW_MIN_PRIMARY_SCORE = "below_min_primary_score"
 
@@ -167,6 +170,11 @@ class LureURLSettings(BaseModel):
         description="With crawl_primary, also crawl the best candidate on a domain other than the primary's when it "
                     "scores at most this many points below it. Blank or absent is off.")
     min_primary_score: int = Field(default=1, description="A candidate needs at least this score to be called the primary lure URL.")
+    check_clickers_primary: bool = Field(
+        default=False,
+        description="Check for clickers on the primary lure URL of each email that carries no other email, as the "
+                    "Check for clickers action does. Alert automation does not disposition the alert until the "
+                    "check answers.")
     weights: LureURLWeights = Field(default_factory=LureURLWeights)
 
     @field_validator("call_to_action_keywords", "noise_keywords", "benign_domains", "attachment_reference_keywords",
@@ -266,6 +274,7 @@ class LureURLAnalysis(Analysis):
             KEY_HAS_INNER_EMAIL: False,
             KEY_SUBJECT: None,
             KEY_NO_LURE_REASON: None,
+            KEY_CLICKER_CHECKED: [],
         }
 
     @override
@@ -296,6 +305,10 @@ class LureURLAnalysis(Analysis):
     @has_inner_email.setter
     def has_inner_email(self, value: bool):
         self.details[KEY_HAS_INNER_EMAIL] = value
+
+    @property
+    def clicker_checked(self) -> list[str]:
+        return list(self.details.get(KEY_CLICKER_CHECKED) or []) if self.details else []
 
     def generate_summary(self) -> Optional[str]:
         if not self.primary:
@@ -1123,6 +1136,8 @@ class LureURLAnalyzer(AnalysisModule):
         # kept re-runnable: AnalysisModule.accepts() skips an observable whose analysis is completed
         analysis.completed = False
         previous = analysis.primary["observable_uuid"] if analysis.primary else None
+        # kept across passes: a check once asked for is one alert automation waits on
+        clicker_checked = analysis.clicker_checked
         analysis.details = {
             KEY_PRIMARY: primary.to_dict() if primary else None,
             KEY_CANDIDATES: [c.to_dict() for c in ranked[:settings.max_candidates]],
@@ -1130,10 +1145,21 @@ class LureURLAnalyzer(AnalysisModule):
             # stored so the alert page need not load the email's analysis for it
             KEY_SUBJECT: email_analysis.decoded_subject or email_analysis.subject,
             KEY_NO_LURE_REASON: None if primary else BELOW_MIN_PRIMARY_SCORE if ranked else NO_HTTP_URLS,
+            KEY_CLICKER_CHECKED: clicker_checked,
         }
         analysis.summary = analysis.generate_summary()
 
         if primary:
+            # an email that carries another one is usually the report, and the lure is the carried email's
+            if (settings.check_clickers_primary and not collector.has_inner_email
+                    and primary.observable.uuid not in clicker_checked):
+                clicker_checked.append(primary.observable.uuid)
+                primary.observable.add_directive(DIRECTIVE_CLICKER_DETECTION)
+                logging.info(
+                    f"checking for clickers on lure url {primary.observable.value} for {_file} in {root}",
+                    extra={"root_uuid": root.uuid, "observable_uuid": primary.observable.uuid,
+                           "url": primary.observable.value})
+
             if settings.crawl_primary:
                 primary.observable.add_directive(DIRECTIVE_CRAWL)
                 runner_up = crawled_runner_up(ranked, settings)

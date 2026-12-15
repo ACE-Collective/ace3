@@ -8,6 +8,7 @@ import pytest
 from saq.analysis import RootAnalysis
 from saq.analysis.module_path import MODULE_PATH
 from saq.clicker_detection.analyzer import parse_clicker_timestamp
+from saq.clicker_detection.timeline import KEY_CLICKER_HITS
 from saq.constants import DIRECTIVE_CRAWL, F_EMAIL_ADDRESS, F_FQDN, F_IP, F_URL, AnalysisExecutionResult
 from saq.modules.clicker_detection import (
     SplunkClickerDetectionAnalysis,
@@ -201,6 +202,23 @@ def test_blocked_only_does_not_escalate(test_context):
         assert len(analysis.details["clicker_events"]) == 1
         assert not analysis.has_detection_points()
         assert not observable.has_directive(DIRECTIVE_CRAWL)
+        # a blocked click is not one alert automation holds the alert open for
+        assert analysis.details.get(KEY_CLICKER_HITS) is None
+
+
+@pytest.mark.unit
+def test_a_hit_is_recorded_without_a_detection_point(test_context):
+    # a site whose search adds no detection point still has its hits counted, which alert automation reads
+    config = copy.deepcopy(URL_CONFIG)
+    config["splunk"]["searches"]["safelinks"]["on_hit"]["add_detection_point"] = False
+    splunk = MockMultiSplunk({"edr_url_clicks": [ROW_ALLOWED, ROW_BLOCKED, ROW_ALLOWED]})
+    with patch("saq.modules.splunk.SplunkClient", return_value=splunk):
+        analyzer = _make_analyzer(test_context, config)
+        observable = RootAnalysis().add_observable_by_spec(F_URL, "https://evil.example/landing")
+        analysis = _run(analyzer, observable)
+
+    assert not analysis.has_detection_points()
+    assert analysis.details[KEY_CLICKER_HITS] == 2
 
 
 @pytest.mark.unit
@@ -409,6 +427,8 @@ def test_a_dropped_delayed_analysis_abandons_the_pending_search(test_context):
             analyzer.delayed_analysis_abandoned(observable, analysis)
 
     assert abandoned == [("analysis aborted", "1")]
+    # the searches it never ran are why the check did not answer
+    assert analysis.get_clicker_error() == "safelinks: analysis aborted"
 
 
 @pytest.mark.unit

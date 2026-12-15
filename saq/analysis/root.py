@@ -363,6 +363,12 @@ class RootAnalysis(Analysis):
         except KeyError:
             return False
 
+    def analysis_failures_of(self, observable) -> dict[str, Optional[str]]:
+        """MODULE_PATH -> the error message, of every module recorded as failed on the observable."""
+        key = _get_failed_analysis_key(observable.type, observable.value)
+        return {module_path: failures[key] for module_path, failures in self.analysis_failures.items()
+                if key in failures}
+
     def get_analysis_failed_message(self, module, observable):
         module_path = MODULE_PATH(module)
         try:

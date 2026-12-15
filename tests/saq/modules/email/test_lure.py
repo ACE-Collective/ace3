@@ -11,7 +11,7 @@ import pytest
 
 from saq.analysis.root import RootAnalysis, load_root
 from saq.configuration.config import get_analysis_module_config, get_config
-from saq.constants import ANALYSIS_TYPE_MAILBOX, DIRECTIVE_CRAWL, F_FILE, F_URL, AnalysisExecutionResult
+from saq.constants import ANALYSIS_TYPE_MAILBOX, DIRECTIVE_CLICKER_DETECTION, DIRECTIVE_CRAWL, F_FILE, F_URL, AnalysisExecutionResult
 from saq.engine.core import Engine
 from saq.engine.enums import EngineExecutionMode
 from saq.filesystem.notification import FileWatcher
@@ -1368,6 +1368,60 @@ def test_module_crawls_the_runner_up_on_another_domain(root_analysis, tmp_path, 
     assert not urls["https://www.example.org/b"].has_directive(DIRECTIVE_CRAWL)
     assert not urls["https://help.example.info/d"].has_directive(DIRECTIVE_CRAWL)
     assert caplog.text.count(f"crawling runner-up {RUNNER_UP}") == (1 if crawled else 0)
+
+
+@pytest.mark.integration
+def test_module_checks_the_primary_for_clickers_once(root_analysis, tmp_path, monkeypatch, caplog):
+    _settings_file(tmp_path, monkeypatch, "check_clickers_primary: true\n")
+    email_file, email_analysis, body = _email_tree(root_analysis, tmp_path, LURE_HTML)
+    urls = {url.value: url for url in _extracted(body, LURE, PRIVACY, UNSUBSCRIBE)}
+
+    with caplog.at_level(logging.INFO):
+        _module(root_analysis).execute_final_analysis(email_file)
+        # a pass that changes nothing asks for nothing again
+        _module(root_analysis).execute_final_analysis(email_file)
+
+    assert urls[LURE].has_directive(DIRECTIVE_CLICKER_DETECTION)
+    assert not urls[PRIVACY].has_directive(DIRECTIVE_CLICKER_DETECTION)
+    # alert automation waits on the checks recorded here
+    assert email_file.get_analysis(LureURLAnalysis).clicker_checked == [urls[LURE].uuid]
+    assert caplog.text.count(f"checking for clickers on lure url {LURE}") == 1
+
+
+@pytest.mark.integration
+def test_module_does_not_check_for_clickers_by_default(root_analysis, tmp_path):
+    email_file, email_analysis, body = _email_tree(root_analysis, tmp_path, LURE_HTML)
+    [lure_url] = _extracted(body, LURE)
+
+    _module(root_analysis).execute_final_analysis(email_file)
+
+    assert not lure_url.has_directive(DIRECTIVE_CLICKER_DETECTION)
+    assert email_file.get_analysis(LureURLAnalysis).clicker_checked == []
+
+
+@pytest.mark.integration
+def test_module_checks_for_clickers_on_the_reported_emails_lure_only(root_analysis, tmp_path, monkeypatch):
+    _settings_file(tmp_path, monkeypatch, "check_clickers_primary: true\n")
+    reporter_link = "https://report.example.com/phish?id=1"
+    email_file, email_analysis, body = _email_tree(
+        root_analysis, tmp_path, f'<p>Please review</p><p><a href="{reporter_link}">Review report</a></p>')
+    [outer_url] = _extracted(body, reporter_link)
+    inner = _file(email_analysis, tmp_path, "message.email.rfc822.email.rfc822", "From: y")
+    inner_analysis = EmailAnalysis()
+    inner.add_analysis(inner_analysis)
+    inner_body = _file(inner_analysis, tmp_path, "inner.email.rfc822.unknown_text_html_000.html", LURE_HTML)
+    [lure_url] = _extracted(inner_body, LURE)
+
+    module = _module(root_analysis)
+    module.execute_final_analysis(inner)
+    module.execute_final_analysis(email_file)
+
+    # the reporter's email has a lure of its own, but the phish it carries is what was clicked
+    assert email_file.get_analysis(LureURLAnalysis).primary["url"] == reporter_link
+    assert not outer_url.has_directive(DIRECTIVE_CLICKER_DETECTION)
+    assert email_file.get_analysis(LureURLAnalysis).clicker_checked == []
+    assert lure_url.has_directive(DIRECTIVE_CLICKER_DETECTION)
+    assert inner.get_analysis(LureURLAnalysis).clicker_checked == [lure_url.uuid]
 
 
 def _load_settings(path) -> LureURLSettings:

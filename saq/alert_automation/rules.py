@@ -3,6 +3,7 @@ on each of them, at most once per (rule, alert, mode) and never on an alert a pe
 (docs/ALERT_AUTOMATION.md). The alert_automation service (saq/alert_automation/service.py) sweeps
 the enabled rules with sweep_rule()."""
 
+import dataclasses
 import importlib
 import logging
 import string
@@ -17,9 +18,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from saq.alert_automation.runs import (
     ACTION_FAILED,
     ACTION_FINISHED,
+    ACTION_SKIPPED,
     RUN_DONE,
     RUN_FAILED,
     RUN_LEASE_SECONDS,
+    RUN_PENDING,
     AlertState,
     Run,
     alert_states,
@@ -106,6 +109,9 @@ class ActionStatus(Enum):
     # it, or the trigger no longer holds): the rest of the rule does not run, and the alert is
     # considered again on a later sweep
     DEFERRED = "deferred"
+    # the action can't run yet (the alert's clicker check has not answered): it stays pending with
+    # the reason, the rule's later actions still run, and a later sweep tries it again
+    HELD = "held"
 
 
 @dataclass
@@ -123,6 +129,8 @@ class ActionContext:
     mode: str
     evidence: dict
     trigger: AlertAutomationTrigger
+    # an earlier action of the run has finished, so the alert is in the state the run put it in
+    started: bool = False
 
     @property
     def dry_run(self) -> bool:
@@ -261,6 +269,37 @@ def _left_alone_because(state: Optional[AlertState], run: Optional[Run]) -> Opti
     return None
 
 
+def _release_holds(rule: Rule, run: Run, state: Optional[AlertState]) -> bool:
+    """Ends the held actions of a run whose alert someone else has dispositioned: they waited for
+    the alert to be safe to close, and someone already closed it. Nothing is done to the alert, so
+    whoever owns it does not matter. False when the run has no held action or the alert is OPEN."""
+    if state is None or state.disposition == DISPOSITION_OPEN:
+        return False
+
+    held = [record for record in run.actions if record.get("held") and record["status"] not in ACTION_FINISHED]
+    if not held:
+        return False
+
+    if not take_run(run):
+        logging.info("alert automation rule %s: another sweep has its run on alert %s", rule.name, run.alert_uuid,
+                     extra=_log_fields(rule, run.alert_uuid))
+        return True
+
+    reason = f"the alert's disposition is now {state.disposition}"
+    for record in held:
+        del record["held"]
+        record["status"] = ACTION_SKIPPED
+        record["reason"] = reason
+        logging.info("alert automation rule %s: held action %s skipped on alert %s: %s", rule.name, record["type"],
+                     run.alert_uuid, reason,
+                     extra={**_log_fields(rule, run.alert_uuid, record["type"]), "reason": reason})
+
+    if all(record["status"] in ACTION_FINISHED for record in run.actions):
+        run.status = RUN_DONE
+    _saved(rule, run)
+    return True
+
+
 def _log_fields(rule: Rule, alert_uuid: str, action_type: Optional[str] = None) -> dict:
     fields = {"rule": rule.name, "alert_uuid": alert_uuid, "mode": rule.mode}
     if action_type is not None:
@@ -284,7 +323,10 @@ def process_alert(rule: Rule, alert_uuid: str, evidence: dict, state: Optional[A
                   run: Optional[Run], max_attempts: int) -> None:
     """Runs the rule's unfinished actions on the alert, in order, recording each outcome as it
     finishes. Stops at the first action that fails (retried on a later sweep, until max_attempts)
-    or defers."""
+    or defers. A held action is left pending and the actions after it still run."""
+    if run is not None and _release_holds(rule, run, state):
+        return
+
     reason = _left_alone_because(state, run)
     if reason is not None:
         # a pending run left alone is retried on every sweep until the guard lets it through
@@ -316,14 +358,16 @@ def process_alert(rule: Rule, alert_uuid: str, evidence: dict, state: Optional[A
 
     context = ActionContext(rule_name=rule.name, alert_uuid=alert_uuid, mode=rule.mode, evidence=run.evidence,
                             trigger=rule.trigger)
+    held = False
     for action, record in zip(rule.actions, run.actions):
         if record["status"] in ACTION_FINISHED:
             continue
 
         extra = _log_fields(rule, alert_uuid, record["type"])
         try:
-            outcome = action.run(context)
+            outcome = action.run(dataclasses.replace(context, started=run.started))
         except Exception as e:
+            record.pop("held", None)
             record["attempts"] += 1
             record["reason"] = f"{type(e).__name__}: {e}"
             extra["attempt"] = record["attempts"]
@@ -348,6 +392,21 @@ def process_alert(rule: Rule, alert_uuid: str, evidence: dict, state: Optional[A
                                  f"{alert_uuid} while this one had it, so it was not deleted", extra=extra)
             return
 
+        if outcome.status is ActionStatus.HELD:
+            # logged at INFO when the hold starts or its reason changes, not on every sweep it lasts
+            changed = not record.get("held") or record["reason"] != outcome.reason
+            logging.log(logging.INFO if changed else logging.DEBUG,
+                        "alert automation rule %s: action %s held on alert %s (%s): %s", rule.name, record["type"],
+                        alert_uuid, rule.mode, outcome.reason, extra={**extra, "reason": outcome.reason})
+            record["held"] = True
+            record["detail"] = outcome.detail
+            record["reason"] = outcome.reason
+            held = True
+            if not _saved(rule, run, hold=True):
+                return
+            continue
+
+        record.pop("held", None)
         record["attempts"] += 1
         record["status"] = outcome.status.value
         record["detail"] = outcome.detail
@@ -361,7 +420,7 @@ def process_alert(rule: Rule, alert_uuid: str, evidence: dict, state: Optional[A
         if not _saved(rule, run, hold=True):
             return
 
-    run.status = RUN_DONE
+    run.status = RUN_PENDING if held else RUN_DONE
     _saved(rule, run)
 
 

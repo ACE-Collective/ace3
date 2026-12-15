@@ -4,20 +4,39 @@ guards, the runs and the modes."""
 
 import json
 import logging
+import uuid
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import delete, func, text, update
 
-from saq.alert_automation import rules
+from saq.alert_automation import actions, rules
 from saq.alert_automation.rules import AlertAutomationAction, ActionOutcome, ActionStatus, sweep_rule
-from saq.alert_automation.runs import alert_states, pending_runs, take_run
+from saq.alert_automation.runs import GateNotice, alert_states, gate_notices, pending_runs, take_run
+from saq.analysis.analysis import close_with_error
+from saq.analysis.module_path import MODULE_PATH
+from saq.analysis.root import load_root
 from saq.configuration.config import get_config
 from saq.configuration.schema import AlertAutomationTypeConfig
-from saq.constants import DISPOSITION_DELIVERY, DISPOSITION_FALSE_POSITIVE, DISPOSITION_OPEN, DISPOSITION_SIMULATED, F_EMAIL_DELIVERY
-from saq.database.model import Alert, AlertAutomationRun, Comment, ExternalRemediationCheck
+from saq.constants import DISPOSITION_DELIVERY, DISPOSITION_FALSE_POSITIVE, DISPOSITION_OPEN, DISPOSITION_SIMULATED, F_EMAIL_DELIVERY, F_URL
+from saq.database.model import (
+    Alert,
+    AlertAutomationRun,
+    Comment,
+    DelayedAnalysis,
+    DetectionPoint,
+    ExternalRemediationCheck,
+    Lock,
+    Workload,
+)
 from saq.database.pool import get_db
 from saq.database.util.alert import ALERT
+from saq.environment import get_global_runtime_settings
+from saq.clicker_detection.timeline import KEY_CLICKER_HITS
+from saq.modules.clicker_detection import SplunkClickerDetectionAnalysis
+from saq.modules.email.lure import KEY_CLICKER_CHECKED, LureURLAnalysis
 from saq.remediation.target import RemediationTarget
+from saq.signatures.builtin import URL_CLICKER
 from saq.remediation.types import RemediationAction
 from tests.saq.alert_automation.conftest import (
     ACTIONS,
@@ -774,3 +793,425 @@ def test_a_sweep_stops_between_alerts_when_it_is_stopping(monkeypatch):
     assert alert_row(first).disposition == DISPOSITION_DELIVERY
     assert alert_row(second).disposition == DISPOSITION_OPEN
     assert runs(second) == []
+
+
+#
+# the clicker gate
+#
+
+CLICKED_URL = "https://evil.example.net/login"
+CLICKER_DETECTION = "URL clicker identified via clicks (alice)"
+GONE_UUID = "00000000-0000-4000-8000-000000000000"
+
+
+def _checked_alert(check: str | None) -> str:
+    """An alert whose lure analysis asked for a clicker check of CLICKED_URL. check is the state of
+    the clicker analysis on it: None (none exists), "running", "answered", "timed_out", "stopped"
+    (the engine closed it before its last search), "dropped" (the engine stopped waiting on it
+    without closing it: an aborted pass, a resumed pass that ended without it), "failed" (its
+    module failed before it created one), or "gone" (the URL the lure analysis checked is no
+    longer in the alert)."""
+    root = make_root(DELIVERY_ALICE)
+    (delivery,) = root.all_observables
+    url = root.add_observable_by_spec(F_URL, CLICKED_URL)
+    lure = delivery.add_analysis(LureURLAnalysis())
+    lure.details[KEY_CLICKER_CHECKED] = [url.uuid]
+    if check == "gone":
+        lure.details[KEY_CLICKER_CHECKED] = [GONE_UUID]
+    elif check == "failed":
+        # as the engine records it: under the module's path with its configured instance
+        root.set_analysis_failed(MODULE_PATH(SplunkClickerDetectionAnalysis, instance="clicker_detection_splunk"),
+                                 F_URL, CLICKED_URL, "RuntimeError: the search head is down (crash_id abc)")
+    elif check is not None:
+        clicker = url.add_analysis(SplunkClickerDetectionAnalysis())
+        clicker.details.update({"clicker_plan": ["clicks", "visits"],
+                                "clicker_index": 0 if check in ("running", "stopped", "dropped") else 2,
+                                "clicker_events": []})
+        # what delay_analysis() leaves while the check waits on a search, and what the engine
+        # leaves when it stops waiting without closing it (delayed cleared)
+        clicker.completed = check not in ("running", "dropped")
+        clicker.delayed = check == "running"
+        if check == "timed_out":
+            clicker.error = "clicks: timed out"
+        elif check == "stopped":
+            # what the engine does when it refuses the delay the next search needs
+            close_with_error(clicker, "timed out waiting for delayed analysis to complete")
+    root.save()
+    ALERT(root)
+    return root.uuid
+
+
+def _finish_check(alert_uuid: str) -> None:
+    """The clicker search answers: no clicks."""
+    root = load_root(alert_row(alert_uuid).storage_dir)
+    (clicker,) = root.get_analysis_by_type(SplunkClickerDetectionAnalysis)
+    clicker.load_details()
+    clicker.details["clicker_index"] = 2
+    clicker.delayed = False
+    clicker.completed = True
+    root.save()
+
+
+def _add_clicker_detection(alert_uuid: str) -> None:
+    db = get_db()
+    db.add(DetectionPoint(alert_id=alert_row(alert_uuid).id, description=CLICKER_DETECTION,
+                          signature_uuid=URL_CLICKER.uuid, signature_version="builtin",
+                          content_hash=uuid.uuid4().hex))
+    db.commit()
+
+
+def _lock(alert_uuid: str):
+    return Lock(uuid=alert_uuid, lock_uuid=str(uuid.uuid4()), lock_time=datetime.now(), lock_owner="unittest")
+
+
+def _workload(alert_uuid: str):
+    return Workload(uuid=alert_uuid, node_id=get_global_runtime_settings().saq_node_id, analysis_mode="correlation",
+                    company_id=alert_row(alert_uuid).company_id, storage_dir=alert_row(alert_uuid).storage_dir)
+
+
+def _delayed(alert_uuid: str):
+    return DelayedAnalysis(uuid=alert_uuid, observable_uuid=str(uuid.uuid4()), analysis_module="clicker",
+                           insert_date=datetime.now(), node_id=get_global_runtime_settings().saq_node_id,
+                           storage_dir=alert_row(alert_uuid).storage_dir)
+
+
+@pytest.mark.usefixtures("remediable")
+def test_a_pending_clicker_check_holds_the_disposition_but_not_the_removal(caplog):
+    caplog.set_level(logging.INFO)
+    alert_uuid = _checked_alert("running")
+    confirm(alert_uuid, DELIVERY_ALICE)
+    rule = make_rule()
+
+    sweep(rule)
+    sweep(rule)
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_OPEN
+    # the removal does not wait on the clicker check
+    assert removals() == {DELIVERY_ALICE: _automation()}
+    (run,) = runs(alert_uuid)
+    assert run.status == "pending"
+    held, remediate = _actions(run)
+    reason = f"waiting on the automatic clicker check of {CLICKED_URL}"
+    assert (held["status"], held["held"], held["reason"], held["attempts"]) == ("pending", True, reason, 0)
+    assert remediate["status"] == "done"
+    # the hold is logged when it starts, not on every sweep it lasts
+    assert len(logged_with(caplog, logging.INFO, alert_uuid=alert_uuid, action="disposition", reason=reason)) == 1
+    assert gate_notices(alert_uuid) == [GateNotice(RULE, "disposition", True, reason)]
+
+    _finish_check(alert_uuid)
+    sweep(rule)
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_DELIVERY
+    (run,) = runs(alert_uuid)
+    assert run.status == "done"
+    assert [(a["status"], a["attempts"], "held" in a) for a in _actions(run)] == [
+        ("done", 1, False), ("done", 1, False)]
+    assert gate_notices(alert_uuid) == []
+
+
+@pytest.mark.usefixtures("remediable")
+@pytest.mark.parametrize("row, reason", [
+    (_lock, "the alert is being analyzed"),
+    (_workload, "the alert is queued for analysis"),
+    (_delayed, "the alert has analysis waiting to resume"),
+])
+def test_an_alert_whose_analysis_is_unfinished_is_dispositioned_once_it_finishes(row, reason):
+    # the lure analysis that would ask for a clicker check may not have run yet
+    alert_uuid = make_alert(DELIVERY_ALICE)
+    confirm(alert_uuid, DELIVERY_ALICE)
+    pending = row(alert_uuid)
+    db = get_db()
+    db.add(pending)
+    db.commit()
+    rule = make_rule()
+
+    sweep(rule)
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_OPEN
+    (run,) = runs(alert_uuid)
+    assert (_actions(run)[0]["status"], _actions(run)[0]["reason"]) == ("pending", reason)
+
+    db.delete(pending)
+    db.commit()
+    sweep(rule)
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_DELIVERY
+
+
+@pytest.mark.usefixtures("remediable")
+@pytest.mark.parametrize("check, reason", [
+    ("timed_out", f"the automatic clicker check of {CLICKED_URL} failed: clicks: timed out"),
+    ("stopped", f"the automatic clicker check of {CLICKED_URL} failed: timed out waiting for delayed analysis to "
+                f"complete"),
+    ("dropped", f"the automatic clicker check of {CLICKED_URL} failed: SplunkClickerDetectionAnalysis: stopped "
+                f"before its last search"),
+    ("failed", f"the automatic clicker check of {CLICKED_URL} failed: SplunkClickerDetectionAnalysis: RuntimeError: "
+               f"the search head is down (crash_id abc)"),
+    ("gone", f"the URL ACE checked for clickers ({GONE_UUID}) is no longer in the alert"),
+    (None, f"the automatic clicker check of {CLICKED_URL} not run: no clicker detection module checked it"),
+])
+def test_a_clicker_check_that_did_not_answer_never_lets_the_alert_be_dispositioned(caplog, check, reason):
+    alert_uuid = _checked_alert(check)
+    confirm(alert_uuid, DELIVERY_ALICE)
+    rule = make_rule()
+
+    sweep(rule)
+    sweep(rule)
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_OPEN
+    assert removals() == {DELIVERY_ALICE: _automation()}
+    (run,) = runs(alert_uuid)
+    assert run.status == "done"
+    assert [(a["status"], a["reason"]) for a in _actions(run)] == [("skipped", reason), ("done", None)]
+    assert gate_notices(alert_uuid) == [GateNotice(RULE, "disposition", False, reason)]
+    # a check that never ran is a configuration an operator has to fix; the second sweep does nothing
+    if check is None:
+        record = the_reported_error(caplog, alert_uuid=alert_uuid, url=CLICKED_URL)
+        # one report for every alert it happens on, not one per url
+        assert record.error_report_cause == "an automatic clicker check never ran"
+    else:
+        assert logged_with(caplog, logging.ERROR, alert_uuid=alert_uuid) == []
+
+
+@pytest.mark.usefixtures("remediable")
+def test_a_clicker_check_whose_results_cannot_be_read_never_lets_the_alert_be_dispositioned(monkeypatch, caplog):
+    alert_uuid = _checked_alert("answered")
+    confirm(alert_uuid, DELIVERY_ALICE)
+
+    def unreadable(self):
+        raise OSError("the details file is gone")
+
+    monkeypatch.setattr(SplunkClickerDetectionAnalysis, "load_details", unreadable)
+    sweep(make_rule())
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_OPEN
+    (run,) = runs(alert_uuid)
+    assert _actions(run)[0]["reason"] == f"the results of the clicker check of {CLICKED_URL} could not be read"
+    the_error_with_traceback(caplog, root_uuid=alert_uuid)
+
+
+@pytest.mark.usefixtures("remediable")
+@pytest.mark.parametrize("before_confirmation", [True, False])
+def test_an_alert_with_a_clicker_detection_is_never_dispositioned(before_confirmation):
+    # an analyst's check found the click; it may be found before or after the removal is confirmed
+    alert_uuid = make_alert(DELIVERY_ALICE)
+    if before_confirmation:
+        _add_clicker_detection(alert_uuid)
+    confirm(alert_uuid, DELIVERY_ALICE)
+    if not before_confirmation:
+        _add_clicker_detection(alert_uuid)
+
+    sweep(make_rule(actions=[ACTIONS[0], {"type": "comment", "comment": "rule {rule} acted"}]))
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_OPEN
+    (run,) = runs(alert_uuid)
+    assert run.status == "done"
+    assert [(a["status"], a["reason"]) for a in _actions(run)] == [
+        ("skipped", f"clicker detection: {CLICKER_DETECTION}"), ("done", None)]
+
+
+@pytest.mark.usefixtures("remediable")
+@pytest.mark.parametrize("checked_by_ace", [True, False])
+def test_an_alert_whose_clicker_check_found_a_click_is_never_dispositioned(checked_by_ace):
+    # a search that adds no detection point still records its hits; an analyst's check counts too
+    alert_uuid = _checked_alert("answered")
+    root = load_root(alert_row(alert_uuid).storage_dir)
+    if not checked_by_ace:
+        (lure,) = root.get_analysis_by_type(LureURLAnalysis)
+        lure.load_details()
+        lure.details[KEY_CLICKER_CHECKED] = []
+    (clicker,) = root.get_analysis_by_type(SplunkClickerDetectionAnalysis)
+    clicker.load_details()
+    clicker.details[KEY_CLICKER_HITS] = 2
+    root.save()
+    confirm(alert_uuid, DELIVERY_ALICE)
+
+    sweep(make_rule())
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_OPEN
+    (run,) = runs(alert_uuid)
+    assert (_actions(run)[0]["status"], _actions(run)[0]["reason"]) == (
+        "skipped", f"the clicker check of {CLICKED_URL} found 2 clicks")
+
+
+@pytest.mark.usefixtures("remediable")
+def test_another_modules_failure_on_the_checked_url_does_not_hold_the_alert():
+    alert_uuid = _checked_alert("answered")
+    root = load_root(alert_row(alert_uuid).storage_dir)
+    # a module that is no clicker module, and one whose module path no longer imports
+    root.set_analysis_failed(MODULE_PATH(LureURLAnalysis), F_URL, CLICKED_URL, "RuntimeError: unrelated")
+    root.set_analysis_failed("vendor.gone:VendorClickerAnalysis:vendor", F_URL, CLICKED_URL, "gone")
+    root.save()
+    confirm(alert_uuid, DELIVERY_ALICE)
+
+    sweep(make_rule())
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_DELIVERY
+
+
+@pytest.mark.usefixtures("remediable")
+def test_an_identical_alert_without_a_clicker_detection_is_dispositioned():
+    alert_uuid = _checked_alert("answered")
+    confirm(alert_uuid, DELIVERY_ALICE)
+
+    sweep(make_rule())
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_DELIVERY
+
+
+def _bump_version(alert_uuid):
+    set_alert(alert_uuid, version=str(uuid.uuid4()))
+
+
+@pytest.mark.usefixtures("remediable")
+@pytest.mark.parametrize("change, then", [
+    # a final sync wrote a clicker detection between the gate's read and the row lock
+    (_add_clicker_detection, DISPOSITION_OPEN),
+    # a sync changed the tree the gate read
+    (_bump_version, DISPOSITION_DELIVERY),
+])
+def test_a_change_after_the_gate_read_the_alert_holds_it(monkeypatch, change, then):
+    alert_uuid = make_alert(DELIVERY_ALICE)
+    confirm(alert_uuid, DELIVERY_ALICE)
+    rule = make_rule()
+    real_gate = actions.disposition_gate
+    changed = []
+
+    def gate_then_changed(gated_uuid):
+        decision = real_gate(gated_uuid)
+        # the alert changes after the gate read it and before the disposition locks its row
+        if not changed:
+            changed.append(True)
+            change(alert_uuid)
+        return decision
+
+    monkeypatch.setattr(actions, "disposition_gate", gate_then_changed)
+    sweep(rule)
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_OPEN
+    (run,) = runs(alert_uuid)
+    assert (_actions(run)[0]["status"], _actions(run)[0]["held"]) == ("pending", True)
+
+    sweep(rule)
+
+    assert alert_row(alert_uuid).disposition == then
+
+
+@pytest.mark.usefixtures("remediable")
+@pytest.mark.parametrize("actions", [ACTIONS, [ACTIONS[0]]])
+def test_an_analyst_dispositioning_a_held_alert_ends_the_hold(actions):
+    alert_uuid = _checked_alert("running")
+    confirm(alert_uuid, DELIVERY_ALICE)
+    rule = make_rule(actions=actions)
+    sweep(rule)
+    set_alert(alert_uuid, disposition=DISPOSITION_FALSE_POSITIVE, disposition_user_id=analyst_id(),
+              owner_id=analyst_id())
+
+    sweep(rule)
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_FALSE_POSITIVE
+    (run,) = runs(alert_uuid)
+    assert run.status == "done"
+    assert (_actions(run)[0]["status"], _actions(run)[0]["reason"]) == (
+        "skipped", f"the alert's disposition is now {DISPOSITION_FALSE_POSITIVE}")
+    assert "held" not in _actions(run)[0]
+
+
+@pytest.mark.usefixtures("remediable")
+def test_a_dry_run_records_the_hold_and_changes_nothing():
+    alert_uuid = _checked_alert("running")
+    confirm(alert_uuid, DELIVERY_ALICE)
+
+    sweep(make_rule(mode="dry_run"))
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_OPEN
+    assert removals() == {}
+    (run,) = runs(alert_uuid)
+    assert run.status == "pending"
+    assert [(a["status"], a.get("held")) for a in _actions(run)] == [("pending", True), ("done", None)]
+    # the alert page shows what enforce runs hold, not what a dry run would have
+    assert gate_notices(alert_uuid) == []
+
+
+@pytest.mark.usefixtures("remediable")
+def test_a_started_run_whose_alert_is_dispositioned_after_the_gate_read_it_ends(monkeypatch):
+    alert_uuid = make_alert(DELIVERY_ALICE)
+    confirm(alert_uuid, DELIVERY_ALICE)
+    real_gate = actions.disposition_gate
+
+    def gate_then_dispositioned(gated_uuid):
+        decision = real_gate(gated_uuid)
+        _dispositioned(alert_uuid)
+        return decision
+
+    monkeypatch.setattr(actions, "disposition_gate", gate_then_dispositioned)
+    sweep(make_rule(actions=[{"type": "comment", "comment": "first"}, ACTIONS[0]]))
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_FALSE_POSITIVE
+    # the comment finished, so the run would never qualify again: it ends rather than being retried
+    (run,) = runs(alert_uuid)
+    assert run.status == "done"
+    assert [(a["status"], a["reason"]) for a in _actions(run)] == [
+        ("done", None), ("skipped", f"the alert's disposition is now {DISPOSITION_FALSE_POSITIVE}")]
+
+
+@pytest.mark.usefixtures("remediable")
+def test_a_lock_older_than_the_lock_timeout_does_not_hold_the_disposition():
+    # a lock a dead engine left behind is not analysis that is running
+    alert_uuid = make_alert(DELIVERY_ALICE)
+    confirm(alert_uuid, DELIVERY_ALICE)
+    lock = _lock(alert_uuid)
+    lock.lock_time = datetime.now() - timedelta(seconds=get_global_runtime_settings().lock_timeout_seconds + 60)
+    db = get_db()
+    db.add(lock)
+    db.commit()
+
+    sweep(make_rule())
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_DELIVERY
+
+
+def _held(alert_uuid):
+    return ActionOutcome(ActionStatus.HELD, {"gate": True}, "waiting on the hook")
+
+
+@pytest.mark.usefixtures("remediable")
+def test_a_sweep_whose_held_run_another_sweep_took_over_logs_it_and_stops(hook_action, monkeypatch, caplog):
+    alert_uuid = make_alert(DELIVERY_ALICE)
+    confirm(alert_uuid, DELIVERY_ALICE)
+
+    def held_then_taken_over(alert_uuid):
+        _expire_lease(alert_uuid)
+        (other,) = pending_runs(RULE, "enforce", 0, 10)
+        assert take_run(other)
+        return _held(alert_uuid)
+
+    monkeypatch.setattr(hook_action, "hook", held_then_taken_over)
+    sweep(make_rule(actions=[{"type": "hook"}, {"type": "comment", "comment": "after"}]))
+
+    assert "another sweep claimed the run" in the_reported_error(caplog, alert_uuid=alert_uuid, rule=RULE).getMessage()
+    # the action after the held one does not run on a run this sweep no longer has
+    assert comments(alert_uuid) == []
+    (run,) = runs(alert_uuid)
+    assert [(a["status"], "held" in a) for a in _actions(run)] == [("pending", False), ("pending", False)]
+
+
+@pytest.mark.usefixtures("remediable")
+def test_a_sweep_that_read_a_held_run_another_sweep_claimed_leaves_its_holds_alone(hook_action, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(hook_action, "hook", _held)
+    alert_uuid = make_alert(DELIVERY_ALICE)
+    confirm(alert_uuid, DELIVERY_ALICE)
+    rule = make_rule(actions=[{"type": "hook"}])
+    sweep(rule)
+    (stale,) = pending_runs(RULE, "enforce", 0, 10)
+    (other,) = pending_runs(RULE, "enforce", 0, 10)
+    assert take_run(other)
+    _dispositioned(alert_uuid)
+
+    rules.process_alert(rule, alert_uuid, stale.evidence, alert_states([alert_uuid])[alert_uuid], stale, 5)
+
+    # the other sweep has the run, so its hold is not ended under it
+    (run,) = runs(alert_uuid)
+    assert (run.status, _actions(run)[0]["status"], _actions(run)[0]["held"]) == ("pending", "pending", True)
+    assert logged_with(caplog, logging.INFO, alert_uuid=alert_uuid, rule=RULE)

@@ -3723,6 +3723,8 @@ class AlertAutomationRun(Base):
         UniqueConstraint('rule_name', 'alert_uuid', 'mode', name='uq_aar_rule_alert_mode'),
         # the pending runs a sweep retries
         Index('idx_aar_rule_mode_status', 'rule_name', 'mode', 'status', 'id'),
+        # the runs the alert page shows (gate_notices())
+        Index('idx_aar_alert_uuid', 'alert_uuid'),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
