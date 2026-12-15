@@ -179,7 +179,8 @@ it. In a reported phish, that is the carried email's lure, not the reporter's. A
 attaches another email has only the attached email's lure checked. The module records the
 checked URL's uuid in `clicker_checked`, keeps it across passes, asks for each URL once, and logs
 the request at INFO. Alert automation does not disposition the alert until each of those checks
-has answered, and never does when one failed (*Clicker gate* in docs/ALERT_AUTOMATION.md). The
+has answered, and never does when one failed or found a click (*Clicker gate* in
+docs/ALERT_AUTOMATION.md). What counts as a click is the search's `on_hit` in the clicker config. The
 check needs an enabled clicker detection module with a search for `url` observables. Without
 one, every alert it marks is left for an analyst, and the automation service logs an ERROR.
 

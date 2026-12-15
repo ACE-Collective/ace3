@@ -858,8 +858,9 @@ is written there, change the tag to point at it.
   click or an unanswered automatic clicker check.** `disposition_gate()` holds the disposition
   while the alert has a `workload`, `delayed_analysis` or live `locks` row. The URL_CLICKER rows
   in `detection_points` and the lure's `clicker_checked` checks are complete only after the final
-  sync. It skips the disposition for a URL_CLICKER detection or a failed check, and holds it
-  while a check runs. `still_clear()` re-reads `alerts.version`, the unfinished rows and the
+  sync. It skips the disposition for a URL_CLICKER detection, a click a check recorded
+  (`clicker_hits`) or a failed check, and holds it only while a check's analysis is `delayed`: one
+  the engine stopped waiting on reads as failed, so nothing holds an alert for good. `still_clear()` re-reads `alerts.version`, the unfinished rows and the
   detection under the row lock, so a sync after the gate's read holds the disposition. Every
   action that dispositions goes through the gate. A held action leaves its record `pending` with
   `held: true` while the rule's later actions run, and a run with held actions on an alert

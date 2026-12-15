@@ -41,6 +41,10 @@ CHECK_FAILED = "failed"
 CHECK_NOT_RUN = "not_run"
 CHECK_ANSWERED = "answered"
 
+# a clicker analysis's details key: how many of the clicks it found its search's on_hit counts as a
+# hit (the user reached the site). Absent on analyses saved before it, which count none
+KEY_CLICKER_HITS = "clicker_hits"
+
 
 @dataclass
 class ClickerEvent:
@@ -161,9 +165,11 @@ def _plan_unfinished(analysis) -> bool:
 
 
 def _searches_remaining(analysis) -> bool:
-    """Whether a clicker provider analysis is still running its searches. One the engine completed
-    with searches left (a refused delay, a module that raised, a worker that died) never runs them."""
-    return _plan_unfinished(analysis) and not getattr(analysis, "completed", False)
+    """Whether a clicker provider analysis is still running its searches: one with searches left
+    waits on a delay between them. One the engine stopped waiting on (it refused a delay, the
+    module raised, its worker died, the root's analysis aborted, or a resumed pass ended without
+    it) is no longer delayed and never runs them."""
+    return _plan_unfinished(analysis) and bool(getattr(analysis, "delayed", False))
 
 
 def _failed_providers(root: "RootAnalysis", observable: "Observable") -> list[str]:
@@ -182,7 +188,9 @@ class ClickerCheckState:
 
 def clicker_check_state(root: "RootAnalysis", observable: "Observable") -> ClickerCheckState:
     """What the clicker checks of one observable came to. Read it once the alert's analysis has
-    settled: before that, a check with no analysis yet reads as not_run rather than pending."""
+    settled: before that, a check with no analysis yet reads as not_run rather than pending. Read
+    it after clicks_found(), which reports an analysis it could not read, so a failure to read one
+    here raises."""
     failed = _failed_providers(root, observable)
     if failed:
         return ClickerCheckState(CHECK_FAILED, "; ".join(failed))
@@ -193,15 +201,8 @@ def clicker_check_state(root: "RootAnalysis", observable: "Observable") -> Click
 
     errors = []
     for analysis in analyses:
-        try:
-            analysis.load_details()
-        except Exception as e:
-            # an analysis whose results can't be read is not an answer
-            logging.exception(f"unable to load the clicker analysis of {observable} in {root.uuid}: {e}",
-                              extra={"root_uuid": root.uuid, "observable_uuid": observable.uuid})
-            errors.append(f"{type(analysis).__name__}: its results could not be read")
-            continue
-
+        # a root read from disk has none of its details loaded (#1196)
+        analysis.load_details()
         if _searches_remaining(analysis):
             return ClickerCheckState(CHECK_PENDING)
 
@@ -214,6 +215,29 @@ def clicker_check_state(root: "RootAnalysis", observable: "Observable") -> Click
         return ClickerCheckState(CHECK_FAILED, "; ".join(errors))
 
     return ClickerCheckState(CHECK_ANSWERED)
+
+
+def clicks_found(root: "RootAnalysis") -> list[tuple["Observable", Optional[int]]]:
+    """Each observable a clicker check, ACE's or an analyst's, found hits on, with how many: None
+    when its results can't be read, so it is not known that it found none."""
+    found = []
+    for analysis in root.all_analysis:
+        if not is_clicker_provider(analysis):
+            continue
+
+        try:
+            analysis.load_details()
+        except Exception as e:
+            logging.exception(f"unable to load the clicker analysis of {analysis.observable} in {root.uuid}: {e}",
+                              extra={"root_uuid": root.uuid})
+            found.append((analysis.observable, None))
+            continue
+
+        hits = (analysis.details or {}).get(KEY_CLICKER_HITS) or 0
+        if hits:
+            found.append((analysis.observable, hits))
+
+    return found
 
 
 def gather_clicker_results(root: "RootAnalysis") -> ClickerResults:

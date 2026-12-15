@@ -31,7 +31,7 @@ from saq.clicker_detection.config import (
     load_clicker_config,
     resolve_config_path,
 )
-from saq.clicker_detection.timeline import ClickerEvent
+from saq.clicker_detection.timeline import KEY_CLICKER_HITS, ClickerEvent
 from saq.constants import AnalysisExecutionResult, DIRECTIVE_CRAWL, F_URL
 from saq.modules.api_analysis import AnalysisDelay
 from saq.observables.mapping import ObservableMapping
@@ -300,6 +300,17 @@ class ClickerDetectionMixin:
 
         return AnalysisExecutionResult.COMPLETED
 
+    def delayed_analysis_abandoned(self, observable, analysis) -> None:
+        """The engine dropped the search this analysis waits on (the root's analysis aborted), so its
+        remaining searches never run: recorded as the check's error, so the alert says why it never
+        answered."""
+        super().delayed_analysis_abandoned(observable, analysis)
+        plan = analysis.details.get("clicker_plan") or []
+        index = analysis.details.get("clicker_index", 0)
+        if index < len(plan):
+            previous = f"{analysis.error}; " if analysis.error else ""
+            analysis.error = f"{previous}{plan[index]}: analysis aborted"
+
     def extract_result_observables(self, analysis, result, observable=None, result_time=None) -> None:
         # Same as the base extractor but uses the per-search mappings loaded from the watched clicker
         # config rather than static saq config.
@@ -350,6 +361,10 @@ class ClickerDetectionMixin:
             hits = [e for e in new_events if e.get("action_type") in escalate_action_types] if escalate_action_types else []
         if not hits:
             return
+
+        # recorded whether or not the search adds a detection point, so alert automation never
+        # closes an alert whose clicker check found a click (clicks_found())
+        analysis.details[KEY_CLICKER_HITS] = analysis.details.get(KEY_CLICKER_HITS, 0) + len(hits)
 
         if on_hit.get("add_detection_point", False):
             users = sorted({e["user"] for e in hits if e.get("user")})

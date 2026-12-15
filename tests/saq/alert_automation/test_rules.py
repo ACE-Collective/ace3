@@ -32,6 +32,7 @@ from saq.database.model import (
 from saq.database.pool import get_db
 from saq.database.util.alert import ALERT
 from saq.environment import get_global_runtime_settings
+from saq.clicker_detection.timeline import KEY_CLICKER_HITS
 from saq.modules.clicker_detection import SplunkClickerDetectionAnalysis
 from saq.modules.email.lure import KEY_CLICKER_CHECKED, LureURLAnalysis
 from saq.remediation.target import RemediationTarget
@@ -806,8 +807,10 @@ GONE_UUID = "00000000-0000-4000-8000-000000000000"
 def _checked_alert(check: str | None) -> str:
     """An alert whose lure analysis asked for a clicker check of CLICKED_URL. check is the state of
     the clicker analysis on it: None (none exists), "running", "answered", "timed_out", "stopped"
-    (the engine closed it before its last search), "failed" (its module failed before it created
-    one), or "gone" (the URL the lure analysis checked is no longer in the alert)."""
+    (the engine closed it before its last search), "dropped" (the engine stopped waiting on it
+    without closing it: an aborted pass, a resumed pass that ended without it), "failed" (its
+    module failed before it created one), or "gone" (the URL the lure analysis checked is no
+    longer in the alert)."""
     root = make_root(DELIVERY_ALICE)
     (delivery,) = root.all_observables
     url = root.add_observable_by_spec(F_URL, CLICKED_URL)
@@ -822,8 +825,12 @@ def _checked_alert(check: str | None) -> str:
     elif check is not None:
         clicker = url.add_analysis(SplunkClickerDetectionAnalysis())
         clicker.details.update({"clicker_plan": ["clicks", "visits"],
-                                "clicker_index": 0 if check in ("running", "stopped") else 2, "clicker_events": []})
-        clicker.completed = check != "running"
+                                "clicker_index": 0 if check in ("running", "stopped", "dropped") else 2,
+                                "clicker_events": []})
+        # what delay_analysis() leaves while the check waits on a search, and what the engine
+        # leaves when it stops waiting without closing it (delayed cleared)
+        clicker.completed = check not in ("running", "dropped")
+        clicker.delayed = check == "running"
         if check == "timed_out":
             clicker.error = "clicks: timed out"
         elif check == "stopped":
@@ -840,6 +847,7 @@ def _finish_check(alert_uuid: str) -> None:
     (clicker,) = root.get_analysis_by_type(SplunkClickerDetectionAnalysis)
     clicker.load_details()
     clicker.details["clicker_index"] = 2
+    clicker.delayed = False
     clicker.completed = True
     root.save()
 
@@ -935,6 +943,8 @@ def test_an_alert_whose_analysis_is_unfinished_is_dispositioned_once_it_finishes
     ("timed_out", f"the automatic clicker check of {CLICKED_URL} failed: clicks: timed out"),
     ("stopped", f"the automatic clicker check of {CLICKED_URL} failed: timed out waiting for delayed analysis to "
                 f"complete"),
+    ("dropped", f"the automatic clicker check of {CLICKED_URL} failed: SplunkClickerDetectionAnalysis: stopped "
+                f"before its last search"),
     ("failed", f"the automatic clicker check of {CLICKED_URL} failed: SplunkClickerDetectionAnalysis: RuntimeError: "
                f"the search head is down (crash_id abc)"),
     ("gone", f"the URL ACE checked for clickers ({GONE_UUID}) is no longer in the alert"),
@@ -976,8 +986,7 @@ def test_a_clicker_check_whose_results_cannot_be_read_never_lets_the_alert_be_di
 
     assert alert_row(alert_uuid).disposition == DISPOSITION_OPEN
     (run,) = runs(alert_uuid)
-    assert _actions(run)[0]["reason"] == (f"the automatic clicker check of {CLICKED_URL} failed: "
-                                          f"SplunkClickerDetectionAnalysis: its results could not be read")
+    assert _actions(run)[0]["reason"] == f"the results of the clicker check of {CLICKED_URL} could not be read"
     the_error_with_traceback(caplog, root_uuid=alert_uuid)
 
 
@@ -999,6 +1008,45 @@ def test_an_alert_with_a_clicker_detection_is_never_dispositioned(before_confirm
     assert run.status == "done"
     assert [(a["status"], a["reason"]) for a in _actions(run)] == [
         ("skipped", f"clicker detection: {CLICKER_DETECTION}"), ("done", None)]
+
+
+@pytest.mark.usefixtures("remediable")
+@pytest.mark.parametrize("checked_by_ace", [True, False])
+def test_an_alert_whose_clicker_check_found_a_click_is_never_dispositioned(checked_by_ace):
+    # a search that adds no detection point still records its hits; an analyst's check counts too
+    alert_uuid = _checked_alert("answered")
+    root = load_root(alert_row(alert_uuid).storage_dir)
+    if not checked_by_ace:
+        (lure,) = root.get_analysis_by_type(LureURLAnalysis)
+        lure.load_details()
+        lure.details[KEY_CLICKER_CHECKED] = []
+    (clicker,) = root.get_analysis_by_type(SplunkClickerDetectionAnalysis)
+    clicker.load_details()
+    clicker.details[KEY_CLICKER_HITS] = 2
+    root.save()
+    confirm(alert_uuid, DELIVERY_ALICE)
+
+    sweep(make_rule())
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_OPEN
+    (run,) = runs(alert_uuid)
+    assert (_actions(run)[0]["status"], _actions(run)[0]["reason"]) == (
+        "skipped", f"the clicker check of {CLICKED_URL} found 2 clicks")
+
+
+@pytest.mark.usefixtures("remediable")
+def test_another_modules_failure_on_the_checked_url_does_not_hold_the_alert():
+    alert_uuid = _checked_alert("answered")
+    root = load_root(alert_row(alert_uuid).storage_dir)
+    # a module that is no clicker module, and one whose module path no longer imports
+    root.set_analysis_failed(MODULE_PATH(LureURLAnalysis), F_URL, CLICKED_URL, "RuntimeError: unrelated")
+    root.set_analysis_failed("vendor.gone:VendorClickerAnalysis:vendor", F_URL, CLICKED_URL, "gone")
+    root.save()
+    confirm(alert_uuid, DELIVERY_ALICE)
+
+    sweep(make_rule())
+
+    assert alert_row(alert_uuid).disposition == DISPOSITION_DELIVERY
 
 
 @pytest.mark.usefixtures("remediable")

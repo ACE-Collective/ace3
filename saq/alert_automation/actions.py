@@ -19,7 +19,13 @@ from saq.alert_automation.rules import (
 )
 from saq.analysis.observable import Observable
 from saq.analysis.root import load_root
-from saq.clicker_detection.timeline import CHECK_ANSWERED, CHECK_NOT_RUN, CHECK_PENDING, clicker_check_state
+from saq.clicker_detection.timeline import (
+    CHECK_ANSWERED,
+    CHECK_NOT_RUN,
+    CHECK_PENDING,
+    clicker_check_state,
+    clicks_found,
+)
 from saq.configuration.config import get_config
 from saq.constants import DISPOSITION_OPEN, F_EMAIL_DELIVERY, parse_email_delivery
 from saq.database.model import Alert, DelayedAnalysis, DetectionPoint, Lock, Workload, normalize_comment
@@ -76,9 +82,18 @@ def _clicker_detection(session, alert_uuid: str) -> Optional[str]:
 
 
 def _clicker_check_decision(storage_dir: str) -> Optional[GateDecision]:
-    """Holds or skips the alert while a clicker check that the lure analysis asked for (not an
-    analyst's) has not answered. None when every one of them answered."""
+    """Skips the alert when any clicker check in it found a click, and holds or skips it while a
+    clicker check the lure analysis asked for (not an analyst's) has not answered. None when every
+    one of them answered and none found a click."""
     root = load_root(storage_dir)
+    for observable, hits in clicks_found(root):
+        if hits is None:
+            return GateDecision(ActionStatus.SKIPPED, f"the results of the clicker check of {observable.value} "
+                                                      f"could not be read")
+        # a hit a search does not turn into a detection point is still a click
+        return GateDecision(ActionStatus.SKIPPED, f"the clicker check of {observable.value} found "
+                                                  f"{hits} click{'' if hits == 1 else 's'}")
+
     pending = []
     for analysis in root.get_analysis_by_type(LureURLAnalysis):
         analysis.load_details()

@@ -176,12 +176,19 @@ this, in order:
 3. The alert has a `URL_CLICKER` detection (`a764126b-443d-4991-a554-72d86125382d`), from a check
    an analyst or ACE launched. The disposition is skipped, with the reason "clicker detection:"
    and the detection's description.
-4. The lure module asked for a clicker check (`check_clickers_primary`, docs/LURE_URL.md) and the
-   check has not answered. A check whose searches are still running holds the disposition. A
-   check that timed out or errored skips it, and so does one the engine completed before its last
-   search (it refused a delay, the module raised, or its worker died), one whose module failed
-   before it created its analysis (the failure the engine recorded, crash_id included, is the
-   reason), one whose results can't be read, and one that never ran. A check that never ran means
+4. A clicker check in the alert, an analyst's or ACE's, found a click. A click is a hit as the
+   search's `on_hit` defines it (`escalate_action_types` or `escalate_on_any` in the clicker
+   config), whether or not the search also sets `add_detection_point`: the clicker analysis records
+   its hits as `clicker_hits`. A blocked click is not a hit. The disposition is skipped, with the
+   number of clicks found. So is one whose clicker analysis can't be read, since it is not known
+   that it found none.
+5. The lure module asked for a clicker check (`check_clickers_primary`, docs/LURE_URL.md) and the
+   check has not answered. A check whose analysis waits on a delay between its searches holds the
+   disposition. A check that timed out or errored skips it, and so does one the engine stopped
+   waiting on before its last search (it refused a delay, the module raised, its worker died, the
+   alert's analysis aborted, or a resumed pass ended without it; the analysis records "analysis
+   aborted" where the module heard of it), one whose module failed before it created its analysis
+   (the failure the engine recorded, crash_id included, is the reason), and one that never ran. A check that never ran means
    no clicker module checks `url` observables on the node, so it is also logged at ERROR through
    `log_error_report()`, with `alert_uuid`, `observable_uuid` and `url`, and reported once per
    ten minutes whatever the URL.
