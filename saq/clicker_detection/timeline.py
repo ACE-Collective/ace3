@@ -27,8 +27,6 @@ from typing import TYPE_CHECKING, Optional, Protocol, Union, runtime_checkable
 from saq.analysis.module_path import IS_MODULE_PATH, SPLIT_MODULE_PATH
 from saq.configuration.config import get_config
 
-from saq.analysis.module_path import SPLIT_MODULE_PATH
-
 
 if TYPE_CHECKING:
     from saq.analysis.observable import Observable
