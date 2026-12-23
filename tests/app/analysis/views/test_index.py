@@ -18,7 +18,7 @@ from saq.analysis.module_path import MODULE_PATH
 from saq.configuration.config import get_analysis_module_config, get_config
 from saq.analysis.presenter.observable_presenter import create_observable_presenter
 from saq.constants import ACTION_MARK_INTERESTING, ACTION_UNMARK_INTERESTING, ANALYSIS_MODULE_BASIC_TEST, F_EMAIL_DELIVERY, F_TEST, F_YARA_RULE
-from saq.database.model import Alert, Comment, Observable as DBObservable, ObservableComment
+from saq.database.model import Alert, Comment, Observable as DBObservable, ObservableComment, User
 from saq.database.pool import get_db
 from saq.database.util.alert import ALERT
 from saq.database.util.observable_detection import create_observable_detection, resolve_observable_identity
@@ -336,6 +336,47 @@ def test_index_says_whether_the_alert_has_email_to_remediate(web_client, root_an
     assert f"var current_alert_remediable = {remediable};" in result.text
     # the button the flag shows is in the disposition dialog (base.html), not commented out
     assert 'id="btn-disposition-and-remediate"' in re.sub(r"<!--.*?-->", "", result.text, flags=re.S)
+
+
+def _header_row(page: str, row_id: str) -> re.Match:
+    row = re.search(rf'<tr id="{row_id}"( class="d-none")?>\s*<td[^>]*>[^<]*</td>\s*<td[^>]*>(.*?)</td>', page, re.S)
+    assert row, f"no {row_id} row"
+    return row
+
+
+@pytest.mark.integration
+def test_index_renders_hidden_owner_and_disposition_rows_for_an_open_unowned_alert(web_client, root_analysis):
+    """The alert page's poll (check_alert_meta) fills these rows in when the alert is taken or
+    dispositioned while it is open, so they are on the page, hidden, before there is anything in them."""
+    root_analysis.save()
+    ALERT(root_analysis)
+
+    page = web_client.get(url_for("analysis.index"), query_string={"direct": root_analysis.uuid}).text
+
+    for row_id in ("alert-owner-row", "alert-disposition-row"):
+        row = _header_row(page, row_id)
+        assert row.group(1), f"{row_id} is not hidden"
+        assert row.group(2).strip() == ""
+
+
+@pytest.mark.integration
+def test_index_shows_the_owner_and_disposition_rows_when_set(web_client, root_analysis):
+    root_analysis.save()
+    alert = ALERT(root_analysis)
+    user_id = get_db().query(User).filter(User.username == "unittest").one().id
+    get_db().execute(update(Alert).where(Alert.id == alert.id).values(
+        owner_id=user_id, owner_time=datetime(2026, 3, 30, 12, 0, 0),
+        disposition="FALSE_POSITIVE", disposition_user_id=user_id, disposition_time=datetime(2026, 3, 30, 12, 5, 0)))
+    get_db().commit()
+
+    page = web_client.get(url_for("analysis.index"), query_string={"direct": root_analysis.uuid}).text
+
+    owner = _header_row(page, "alert-owner-row")
+    assert not owner.group(1)
+    assert "2026-03-30 12:00:00" in owner.group(2)
+    disposition = _header_row(page, "alert-disposition-row")
+    assert not disposition.group(1)
+    assert "<b>FALSE_POSITIVE</b>" in disposition.group(2)
 
 
 @pytest.mark.integration

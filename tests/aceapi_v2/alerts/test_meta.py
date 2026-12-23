@@ -80,6 +80,25 @@ async def test_owned_alert(client: AsyncClient):
 
 
 @pytest.mark.asyncio
+async def test_dispositioned_alert(client: AsyncClient):
+    alert = insert_alert()
+    meta = (await client.get(_meta_path(alert.uuid))).json()
+    assert meta["disposition_time"] is None
+
+    user = get_db().query(User).filter(User.username == "unittest").one()
+    db = get_db()
+    db.execute(Alert.__table__.update().where(Alert.uuid == alert.uuid).values(
+        disposition="FALSE_POSITIVE", disposition_user_id=user.id, disposition_time=datetime(2026, 3, 30, 12, 5, 0)))
+    db.commit()
+
+    meta = (await client.get(_meta_path(alert.uuid))).json()
+
+    assert meta["disposition"] == "FALSE_POSITIVE"
+    assert meta["disposition_user_name"] == user.gui_display
+    assert meta["disposition_time"] == "2026-03-30T12:05:00Z"
+
+
+@pytest.mark.asyncio
 async def test_version_follows_the_alert(client: AsyncClient):
     alert = insert_alert()
     first = (await client.get(_meta_path(alert.uuid))).json()["version"]
