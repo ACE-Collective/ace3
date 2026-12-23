@@ -79,12 +79,11 @@
         <td class="col-md-2">Status</td>
         <td class="col-md-10" id="alert-status-value">{{alert.status}}</td>
     </tr>
-    {% if alert.disposition != 'OPEN' %}
-    <tr>
+    {# always rendered so check_alert_meta() can show it when the alert is dispositioned while open #}
+    <tr id="alert-disposition-row"{% if alert.disposition == 'OPEN' %} class="d-none"{% endif %}>
         <td class="col-md-2">Disposition</td>
-	<td class="col-md-10"><b>{{alert.disposition}}</b> by {{alert.disposition_user.gui_display}} @ {{alert.display_disposition_time}} ({{alert.disposition_time}} UTC)</td>
+        <td class="col-md-10" id="alert-disposition-value">{% if alert.disposition != 'OPEN' %}<b>{{alert.disposition}}</b> by {{alert.disposition_user.gui_display}} @ {{alert.display_disposition_time}} ({{alert.disposition_time}} UTC){% endif %}</td>
     </tr>
-    {% endif %}
     {% if alert.disposition_review != 'UNREVIEWED' %}
     <tr>
         <td class="col-md-2">Review</td>
@@ -114,12 +113,11 @@
         <td class="col-md-2">Queue</td>
         <td class="col-md-10">{{alert.queue}}</td>
     </tr>
-    {% if alert.owner %}
-    <tr>
+    {# always rendered so check_alert_meta() can show it when the alert is taken while open #}
+    <tr id="alert-owner-row"{% if not alert.owner %} class="d-none"{% endif %}>
         <td class="col-md-2">Owner</td>
-        <td class="col-md-10">{{alert.owner.gui_display}} @ {{alert.owner_time}}</td>
+        <td class="col-md-10" id="alert-owner-value">{% if alert.owner %}{{alert.owner.gui_display}} @ {{alert.owner_time}}{% endif %}</td>
     </tr>
-    {% endif %}
     {% if alert.root_analysis.all_tags %}
     <tr>
         <td class="col-md-2">Tags</td>

@@ -1450,6 +1450,26 @@ span.multiselect-native-select select {
     margin-bottom: 0;
 }
 
+/* a header field on the alert page that check_alert_meta() just changed in place */
+/* three pulses, then a fade */
+@keyframes live-field-flash {
+    0%, 20%, 40%, 65% {
+        background-color: rgba(var(--bs-warning-rgb), 0.55);
+        box-shadow: inset 0 0 0 2px var(--bs-warning);
+    }
+    10%, 30% {
+        background-color: rgba(var(--bs-warning-rgb), 0.1);
+        box-shadow: inset 0 0 0 2px transparent;
+    }
+    100% {
+        background-color: transparent;
+        box-shadow: inset 0 0 0 2px transparent;
+    }
+}
+.live-field-updated {
+    animation: live-field-flash 5s ease-in-out;
+}
+
 /* alert search results on the manage page. Deliberately NOT badges: the alert row directly
    above uses badges for tags and disposition, so a badge here reads as a tag. */
 .search-tier {
