@@ -15,6 +15,7 @@ import saq.collectors.hunter.query_hunter as query_hunter_module
 import saq.util.time as saq_time
 from saq.collectors.hunter import HunterService, HuntManager, read_persistence_data
 from saq.collectors.hunter.correlation.schema import CorrelateConfig
+from saq.collectors.hunter.loader import load_from_yaml
 from saq.collectors.hunter.query_hunter import (
     QueryHunt,
     QueryHuntConfig,
@@ -4765,3 +4766,178 @@ def test_a_fallback_event_time_is_marked_on_the_root(monkeypatch, hunt_manager):
     assert (group.root.event_time, group.root.event_time_source) == (stamp, EventTimeSource.EVENT)
     (group,) = hunt.process_query_results([{"src": "5.6.7.8"}])
     assert group.root.event_time_source == EventTimeSource.QUERY_TIME
+
+
+#
+# json_fields
+#
+
+def _json_fields_hunt(hunt_manager, **kwargs):
+    """An ungrouped hunt that decodes ip_list and maps it to one ip observable per value."""
+    return default_hunt(**{
+        "manager": hunt_manager,
+        "analysis_mode": ANALYSIS_MODE_CORRELATION,
+        "group_by": None,
+        "json_fields": ["ip_list"],
+        "observable_mapping": [ObservableMapping(field="ip_list", type="ip")],
+        **kwargs,
+    })
+
+
+def _decoded(hunt_manager, value):
+    """What an alert's event holds for a json_fields field that the backend returned as value."""
+    submissions = _json_fields_hunt(hunt_manager).process_query_results([{"ip_list": value}])
+    assert len(submissions) == 1
+    return submissions[0].root.details["events"][0]["ip_list"]
+
+
+@pytest.mark.unit
+def test_json_fields_maps_one_observable_per_line(hunt_manager):
+    submissions = _json_fields_hunt(hunt_manager).process_query_results([
+        {"ip_list": '{"my_ip":"10.0.0.1"}\n{"my_ip":"10.0.0.2"}'},
+    ])
+
+    assert len(submissions) == 1
+    assert [o.value for o in submissions[0].root.observables if o.type == F_IP] == ["10.0.0.1", "10.0.0.2"]
+
+
+@pytest.mark.parametrize("value, expected", [
+    # each value stays whole, whatever it contains
+    ('{"c":"cat <<X\\nhi\\nX"}\n{"c":"ls"}', ["cat <<X\nhi\nX", "ls"]),
+    ('{"c":"KHTML, like Gecko"}', ["KHTML, like Gecko"]),
+    ('{"c":"echo \\"a\\" C:\\\\b"}', ['echo "a" C:\\b']),
+    ('{"c":"[\\"1\\",\\"2\\"]"}\n{"c":"{\\"a\\":\\"b\\"}"}', ['["1","2"]', '{"a":"b"}']),
+    # only a newline separates values: str.splitlines() also splits on these, which JSON leaves unescaped
+    ('{"c":"a\u2028b\u2029c\x85d"}', ["a\u2028b\u2029c\x85d"]),
+    # a dotted input name nests
+    ('{"Vendor":{"client":{"ip":"10.0.0.1"}}}', ["10.0.0.1"]),
+    # a plain JSON value is taken as it is
+    ('"10.0.0.1"\n"10.0.0.2"', ["10.0.0.1", "10.0.0.2"]),
+    # numbers and booleans keep their text
+    ('{"n":1.50}\n{"n":1e5}\n{"n":12345678901234567890123}\n{"n":true}\nfalse',
+     ["1.50", "1e5", "12345678901234567890123", "true", "false"]),
+    # nothing there to map
+    ('{}\n{"c":null}\n{"c":""}\n{"c":"  "}\n{"a":{"b":{}}}\nnull\n\n{"c":"x"}\n', ["x"]),
+    ("", []),
+    (None, []),
+    # already decoded, or a backend that can return a list
+    (['{"c":"x"}', "y"], ['{"c":"x"}', "y"]),
+    # a backend that parsed a lone value itself
+    (7, ["7"]),
+    ({"c": "x"}, ["x"]),
+])
+@pytest.mark.unit
+def test_json_fields_decodes_the_field_to_a_list(hunt_manager, caplog, value, expected):
+    assert _decoded(hunt_manager, value) == expected
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+@pytest.mark.unit
+def test_json_fields_leaves_a_missing_field_missing(hunt_manager):
+    submissions = _json_fields_hunt(hunt_manager).process_query_results([{"other": "x"}])
+
+    assert submissions[0].root.details["events"] == [{"other": "x"}]
+
+
+@pytest.mark.unit
+def test_json_fields_unset_leaves_the_text_alone(hunt_manager):
+    text = '{"my_ip":"10.0.0.1"}\n{"my_ip":"10.0.0.2"}'
+    hunt = _json_fields_hunt(hunt_manager, json_fields=[], observable_mapping=[])
+
+    assert hunt.process_query_results([{"ip_list": text}])[0].root.details["events"] == [{"ip_list": text}]
+
+
+@pytest.mark.parametrize("bad_line", [
+    "10.0.0.9",                                 # the query did not encode it
+    '{"my_ip":"10.0.0',                         # truncated
+    '{"my_ip":"10.0.0.8","other":"10.0.0.9"}',  # two values
+    '["10.0.0.8","10.0.0.9"]',
+    "[" * 200000,                               # exhausts the decoder's recursion limit
+])
+@pytest.mark.unit
+def test_json_fields_bad_line_loses_only_that_line(hunt_manager, caplog, bad_line):
+    hunt = _json_fields_hunt(hunt_manager)
+    submissions = hunt.process_query_results([
+        {"ip_list": f'{{"my_ip":"10.0.0.1"}}\n{bad_line}\n{{"my_ip":"10.0.0.2"}}'},
+        {"ip_list": bad_line},
+    ])
+
+    # an event whose only line is bad still alerts
+    assert [s.root.details["events"][0]["ip_list"] for s in submissions] == [["10.0.0.1", "10.0.0.2"], []]
+
+    # one record for the field, not one per line or event
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert "ip_list" in errors[0].getMessage()
+    assert hunt.name in errors[0].getMessage()
+    assert bad_line[:20] in errors[0].getMessage()
+    assert len(errors[0].getMessage()) < 1000
+    assert errors[0].hunt_uuid == hunt.uuid
+    assert errors[0].field == "ip_list"
+    assert errors[0].dropped_lines == 2
+
+
+@pytest.mark.unit
+def test_json_fields_errors_are_one_cause_per_hunt_and_field(hunt_manager, caplog):
+    """ErrorReportHandler writes one report per exception text every ten minutes."""
+    def error_text(hunt, field, value):
+        caplog.clear()
+        hunt.process_query_results([{field: value}])
+        record, = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert record.exc_info[2] is not None
+        return str(record.exc_info[1])
+
+    hunt = _json_fields_hunt(hunt_manager, json_fields=["ip_list", "user_list"])
+    other = _json_fields_hunt(hunt_manager, uuid="5a3c4e0e-3f0c-4b7e-9f59-0f3f9f1f7d11")
+    text = error_text(hunt, "ip_list", "10.0.0.9")
+
+    assert error_text(hunt, "ip_list", '{"my_ip":"10.0.0') == text
+    assert error_text(hunt, "ip_list", '["a","b"]') == text
+    assert error_text(hunt, "user_list", "10.0.0.9") != text
+    assert error_text(other, "ip_list", "10.0.0.9") != text
+
+
+@pytest.mark.unit
+def test_json_fields_are_decoded_before_correlation(hunt_manager):
+    """Correlate steps, templates and summaries see the list; original_events keeps the backend's text."""
+    text = '{"my_ip":"10.0.0.1"}\n{"my_ip":"10.0.0.2"}'
+    hunt = _json_fields_hunt(
+        hunt_manager,
+        dedup_key="{{ ip_list | length }}",
+        correlate=CorrelateConfig.model_validate({"logic": [{
+            "when": {"type": "jinja", "value": "{{ _event.ip_list | length == 1 }}"},
+            "execute": [{"action": "filter"}],
+        }]}),
+        summary_details=[SummaryDetailConfig(content="{{ ip_list | join(' and ') }}", format=SUMMARY_DETAIL_FORMAT_JINJA)],
+    )
+    submissions = hunt.process_query_results([{"ip_list": text}, {"ip_list": '{"my_ip":"10.0.0.3"}'}])
+
+    assert len(submissions) == 1
+    root = submissions[0].root
+    assert root.details["events"] == [{"ip_list": ["10.0.0.1", "10.0.0.2"]}]
+    assert root.details["original_events"] == [{"ip_list": text}]
+    assert submissions[0].key == f"{hunt.uuid}:2"
+    assert [d.content for d in root.summary_details] == ["10.0.0.1 and 10.0.0.2"]
+
+
+@pytest.mark.unit
+def test_json_fields_rejects_the_group_by_field():
+    with pytest.raises(ValueError, match="group_by"):
+        default_hunt(group_by="ip_list", json_fields=["user_list", "ip_list"])
+
+
+@pytest.mark.unit
+def test_json_fields_of_an_include_are_added_to_the_hunts(rules_dir):
+    with open(os.path.join(rules_dir, "test_1.yaml")) as fp:
+        hunt_yaml = yaml.safe_load(fp)
+    hunt_yaml["include"] = ["lists.include.yaml"]
+    hunt_yaml["rule"]["json_fields"] = ["user_list", "ip_list"]
+    path = os.path.join(rules_dir, "with_include.yaml")
+    with open(path, "w") as fp:
+        yaml.dump(hunt_yaml, fp)
+    with open(os.path.join(rules_dir, "lists.include.yaml"), "w") as fp:
+        yaml.dump({"rule": {"json_fields": ["ip_list", "host_list"]}}, fp)
+
+    config, _ = load_from_yaml(path, QueryHuntConfig)
+
+    assert config.json_fields == ["ip_list", "host_list", "user_list"]

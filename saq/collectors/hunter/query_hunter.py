@@ -5,6 +5,7 @@
 
 import copy
 import datetime
+import json
 import logging
 import os
 import os.path
@@ -39,6 +40,7 @@ from saq.observables.mapping import (
     RelationshipMapping,
 )
 from saq.query.config import BaseQueryConfig, SummaryDetailConfig, load_query_from_file
+from saq.query.decoder import decode_json_line
 from saq.query.template_rendering import (
     UndefinedError,
     render_event_template,
@@ -133,6 +135,10 @@ class QueryHuntConfig(HuntConfig, BaseQueryConfig):
     query_timeout: Optional[str] = Field(default_factory=lambda: get_config().query_hunter.query_timeout, description="The timeout for the query (in HH:MM:SS format).")
     auto_append: str = Field(default="", description="The string to append to the query after the time spec. By default this is an empty string.")
     dedup_key: Optional[str] = Field(default=None, description="Optional Jinja2 template for deduplication. When set, submissions get a key enabling the DuplicateSubmissionFilter to suppress duplicates.")
+    json_fields: list[str] = Field(
+        default_factory=list,
+        description="Event fields that hold one JSON value per line. Each is decoded to a list as soon as the query returns."
+    )
     correlate: Optional[CorrelateConfig] = Field(default=None, description="Optional correlation configuration for advanced event processing.")
 
     @model_validator(mode='after')
@@ -148,6 +154,14 @@ class QueryHuntConfig(HuntConfig, BaseQueryConfig):
             raise ValueError(
                 "Either 'time_range' or 'time_ranges' with a TIMESPEC entry must be specified"
             )
+        return self
+
+    @model_validator(mode='after')
+    def validate_group_by_is_not_a_json_field(self):
+        """Grouping by a decoded list would make an alert per value, and original_events, which keep the
+        text the backend returned, could not be matched to them."""
+        if self.group_by in self.json_fields:
+            raise ValueError(f"group_by cannot name a field in json_fields: {self.group_by}")
         return self
 
 class QueryHunt(Hunt):
@@ -897,6 +911,45 @@ class QueryHunt(Hunt):
                          self.name, self.uuid, self.type, group_value, kind, owner.uuid,
                          extra={**owner.log_fields(), "hunt_uuid": self.uuid, "group_value": group_value})
 
+    def _decode_json_fields(self, events: list[dict]):
+        """Replaces the text of each json_fields field, which holds one JSON value per line, with the list of
+        those values. A line that is not one JSON value loses only itself."""
+        for field in self.config.json_fields:
+            dropped: list[str] = []
+            first_error: Optional[ValueError] = None
+
+            for event in events:
+                if field not in event or isinstance(event[field], list):
+                    continue
+
+                text = event[field]
+                if not isinstance(text, str):
+                    # null, or a lone value the backend's client already parsed
+                    text = json.dumps(text, default=str)
+
+                values: list[str] = []
+                # not splitlines(), which also splits on characters that JSON leaves as they are inside a value
+                for line in text.split("\n"):
+                    try:
+                        value = decode_json_line(line, f"field {field} of hunt {self.uuid}")
+                    except ValueError as e:
+                        # logged once for the field, below
+                        dropped.append(line)
+                        first_error = first_error or e
+                        continue
+                    if value is not None:
+                        values.append(value)
+
+                event[field] = values
+
+            if dropped:
+                logging.error(
+                    "hunt %s (uuid=%s, type=%s): dropped %s lines of json_fields field %s that are not one JSON "
+                    "value each, the first is %r",
+                    self.name, self.uuid, self.type, len(dropped), field, dropped[0][:200],
+                    exc_info=first_error,
+                    extra={"hunt_uuid": self.uuid, "field": field, "dropped_lines": len(dropped)})
+
     def process_query_results(self, query_results, **kwargs) -> Optional[list[Submission]]:
         if query_results is None:
             return None
@@ -911,6 +964,8 @@ class QueryHunt(Hunt):
         # production runs that never read it.
         if self.config.correlate is not None or self.manual_hunt:
             self.original_query_results = copy.deepcopy(query_results)
+
+        self._decode_json_fields(query_results)
 
         if self.config.correlate is not None:
             from saq.collectors.hunter.correlation.engine import CorrelationEngine

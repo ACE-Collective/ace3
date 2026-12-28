@@ -150,6 +150,10 @@ rule:
   # if not set, uses the configured default from the query_hunter configuration section
   #query_timeout: "00:05:00"
 
+  # optional event fields that hold one JSON value per line, each decoded to a list when the query returns
+  # use it when the query backend joins the values it aggregates into one string
+  #json_fields: [ip_list]
+
   # optional icon configuration to use for alerts
   # can either be a "blueprint_file_location" or a "url"
   # see alert icons documentation for more details
@@ -461,6 +465,34 @@ A string appended to the query after the time spec is applied. For Splunk hunts 
 ### `ignored_values` (list, optional)
 
 A hunt-level list of regex patterns (matched with `re.fullmatch()`) used to ignore values across the hunt's observable mappings. This is distinct from the per-mapping `ignored_values` documented under [Observable Mapping](#observable-mapping).
+
+### `json_fields` (list of strings, optional)
+
+The names of event fields that hold one JSON value per line. ACE replaces each one with the list of its values as soon as the query returns, so observable mappings, summary details, templates and correlate steps all see a list.
+
+Use it when the query backend cannot return a list, and its aggregates join the values they collect into one string. Splitting that string again breaks any value that contains the separator, such as a command line with a newline. Have the query encode each value as JSON *before* it aggregates them, and join the encoded values with a newline. JSON writes a newline inside a value as `\n`, so it cannot split the value. Encoding after the aggregation encodes the joined text as one value.
+
+```yaml
+# ip_list arrives as two lines of text:
+#   {"my_ip":"10.0.0.1"}
+#   {"my_ip":"10.0.0.2"}
+# and becomes ["10.0.0.1", "10.0.0.2"]
+json_fields: [ip_list]
+
+observable_mapping:
+  - field: ip_list
+    type: ip
+```
+
+- An object that holds a single value becomes that value, at any depth: `{"client":{"ip":"10.0.0.1"}}` is `10.0.0.1`. A line that is a plain JSON value (`"10.0.0.1"`) is taken as it is.
+- Every value is text. Numbers and booleans keep the text the query wrote: `1.50` stays `1.50`.
+- `{}`, null and blank values are skipped, and an empty field becomes an empty list. A missing field stays missing, and a field that is already a list is left alone.
+- A line that does not hold exactly one value is dropped. The field keeps its other values, the event is still processed, and ACE logs one ERROR per execution that names the hunt and the field.
+- `group_by` cannot name a field in `json_fields`: the hunt fails to load.
+- The `original_events` of a correlated hunt keep the text the backend returned.
+- The results of queries that a correlate step runs are not decoded.
+
+If the query's aggregate stops at a limit, ACE gets fewer lines and cannot tell that values are missing. Set that limit explicitly in the query.
 
 ## Advanced Settings
 
