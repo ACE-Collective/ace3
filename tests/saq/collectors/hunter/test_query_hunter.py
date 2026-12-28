@@ -4979,7 +4979,7 @@ def test_json_fields_bad_line_alerts_after_a_merge_moves_the_event(hunt_manager)
 
 @pytest.mark.parametrize("group_by", [None, "user"])
 @pytest.mark.unit
-def test_json_fields_bad_line_gets_no_dedup_key(hunt_manager, group_by):
+def test_json_fields_bad_line_gets_its_own_dedup_key(hunt_manager, group_by):
     """Events that differ only in the lines they lost would share a key, and all but one be dropped."""
     hunt = _json_fields_hunt(hunt_manager, group_by=group_by, dedup_key="{{ ip_list | join(',') }}")
     submissions = hunt.process_query_results([
@@ -4988,7 +4988,25 @@ def test_json_fields_bad_line_gets_no_dedup_key(hunt_manager, group_by):
         {"user": "c", "ip_list": '{"ip":"10.0.0.1"}'},
     ])
 
-    assert [s.key for s in submissions] == [None, None, f"{hunt.uuid}:10.0.0.1"]
+    keys = [s.key for s in submissions]
+    assert keys[2] == f"{hunt.uuid}:10.0.0.1"
+    assert keys[0].startswith(f"{keys[2]}:")
+    assert keys[1].startswith(f"{keys[2]}:")
+    assert keys[0] != keys[1]
+
+
+@pytest.mark.parametrize("group_by", [None, "user"])
+@pytest.mark.unit
+def test_json_fields_bad_line_keeps_its_dedup_key_across_executions(hunt_manager, group_by):
+    """Overlapping time ranges return the event again, with its lines in any order."""
+    def key(*lines):
+        hunt = _json_fields_hunt(hunt_manager, group_by=group_by, dedup_key="{{ session }}")
+        submission, = hunt.process_query_results([{"user": "a", "session": "s1", "ip_list": "\n".join(lines)}])
+        return submission.key
+
+    first = key('{"ip":"10.0.0.1"}', '{"ip":"8.8.', '{"ip":"9.9.')
+    assert first is not None
+    assert key('{"ip":"9.9.', '{"ip":"10.0.0.1"}', '{"ip":"8.8.') == first
 
 
 @pytest.mark.unit

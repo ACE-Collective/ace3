@@ -62,7 +62,7 @@ from saq.collectors.hunter.correlation.schema import (
     TransformConfig,
 )
 from saq.collectors.hunter.correlation.trace import CorrelationTrace
-from saq.util import abs_path, create_timedelta, local_time
+from saq.util import abs_path, create_timedelta, local_time, sha256_str
 
 QUERY_DETAILS_SEARCH_ID = "search_id"
 QUERY_DETAILS_SEARCH_LINK = "search_link"
@@ -911,13 +911,13 @@ class QueryHunt(Hunt):
                          self.name, self.uuid, self.type, group_value, kind, owner.uuid,
                          extra={**owner.log_fields(), "hunt_uuid": self.uuid, "group_value": group_value})
 
-    def _decode_json_fields(self, events: list[dict]) -> dict[int, dict]:
+    def _decode_json_fields(self, events: list[dict]) -> dict[int, tuple[dict, list[str]]]:
         """Replaces the text of each json_fields field, which holds one JSON value per line, with the list of
         those values. A line that is not one JSON value loses only itself.
 
-        Returns the events that lost a line, by id(), which is how they are still found after correlation has
-        moved them."""
-        incomplete_events: dict[int, dict] = {}
+        Returns each event that lost a line, with those lines, by id(), which is how it is still found after
+        correlation has moved it. Holding the event keeps its id() from being reused."""
+        incomplete_events: dict[int, tuple[dict, list[str]]] = {}
         for field in self.config.json_fields:
             dropped: list[str] = []
             first_error: Optional[ValueError] = None
@@ -940,7 +940,7 @@ class QueryHunt(Hunt):
                         # logged once for the field, below
                         dropped.append(line)
                         first_error = first_error or e
-                        incomplete_events[id(event)] = event
+                        incomplete_events.setdefault(id(event), (event, []))[1].append(line)
                         continue
                     if value is not None:
                         values.append(value)
@@ -1044,9 +1044,8 @@ class QueryHunt(Hunt):
         def _create_submission(event: dict):
             return Submission(self.create_root_analysis(event))
 
-        def _compute_dedup_key(event: dict, incomplete: bool) -> Optional[str]:
-            # events that differ only in what they lost would get the same key
-            if not self.dedup_key or incomplete:
+        def _compute_dedup_key(event: dict, lost_lines: list[str]) -> Optional[str]:
+            if not self.dedup_key:
                 return None
             try:
                 value = render_event_template(self.dedup_key, event, strict=True)
@@ -1055,7 +1054,12 @@ class QueryHunt(Hunt):
             if not value:
                 return None
             # prefixed so hunts never share keys, and so dedup_key_hunt_uuid can tell the hunt
-            return f"{self.uuid}:{value}"
+            key = f"{self.uuid}:{value}"
+            if lost_lines:
+                # tells apart events that differ only in what they lost. sorted, because a backend can return
+                # the same event's lines in another order the next time
+                key += ":" + sha256_str("\n".join(sorted(lost_lines)))
+            return key
 
         event_grouping = {} # key = self.group_by field value, value = Submission
 
@@ -1103,7 +1107,7 @@ class QueryHunt(Hunt):
             event_time_source = EventTimeSource.EVENT
             if event_time is None:
                 event_time, event_time_source = local_time(), EventTimeSource.QUERY_TIME
-            incomplete = id(event) in incomplete_events
+            _, lost_lines = incomplete_events.get(id(event), (event, []))
             event = self.wrap_event(event)
 
             # use shared extraction pipeline
@@ -1153,7 +1157,7 @@ class QueryHunt(Hunt):
             # if we are NOT grouping then each row is an alert by itself
             if self.group_by != "ALL" and (self.group_by is None or self.group_by not in event):
                 submission = _create_submission(event)
-                submission.key = _compute_dedup_key(event, incomplete)
+                submission.key = _compute_dedup_key(event, lost_lines)
                 submission.root.set_event_time(event_time, event_time_source)
 
                 # Apply correlation overrides
@@ -1204,7 +1208,7 @@ class QueryHunt(Hunt):
                 for grouping_target in grouping_targets:
                     if grouping_target not in event_grouping:
                         event_grouping[grouping_target] = _create_submission(event)
-                        event_grouping[grouping_target].key = _compute_dedup_key(event, incomplete)
+                        event_grouping[grouping_target].key = _compute_dedup_key(event, lost_lines)
                         # associate the submission with its group value so the manager can record
                         # per-group last_alert_time without re-deriving the grouping
                         event_grouping[grouping_target].group_value = grouping_target

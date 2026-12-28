@@ -564,7 +564,8 @@ is written there, change the tag to point at it.
   operators query.** See `saq/collectors/hunter/base_hunter.py::Hunt.execute_with_lock`.
   [docs/HUNTS.md]
 - **A correlate error or timeout never drops an event; the event falls through to alert.** So does
-  an event that lost a line of a `json_fields` field, which also gets no dedup key. See
+  an event that lost a line of a `json_fields` field, whose dedup key carries a hash of what it
+  lost, so an event that lost something else is never its duplicate. See
   `saq/collectors/hunter/correlation/engine.py::CorrelationEngine.execute` and
   `saq/collectors/hunter/query_hunter.py::QueryHunt._decode_json_fields`.
   [docs/CORRELATION_HUNTS.md, docs/HUNTS.md]

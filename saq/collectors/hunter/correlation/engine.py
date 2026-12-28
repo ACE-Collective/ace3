@@ -2,6 +2,7 @@ import datetime
 import logging
 import tempfile
 import time
+from collections.abc import Container
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -126,14 +127,12 @@ class CorrelationEngine:
         # caller reaches a tracing helper before execute() has run.
         self._secrets: dict = {}
 
-    def execute(self, events: list[dict], incomplete_events: Optional[dict[int, dict]] = None) -> CorrelationResult:
+    def execute(self, events: list[dict], incomplete_events: Container[int] = ()) -> CorrelationResult:
         """Execute correlation logic on the event stream.
 
-        incomplete_events holds the events that lost data before correlation, by id(). No step runs on one:
+        incomplete_events holds the id() of each event that lost data before correlation. No step runs on one:
         it goes to alert like an event whose step failed, because what it lost may be what a step looks for.
         """
-        incomplete_events = incomplete_events or {}
-
         # reset source tracking so a reused engine instance starts from the hunt's primary type
         self._current_source = self.hunt_source_type
 
