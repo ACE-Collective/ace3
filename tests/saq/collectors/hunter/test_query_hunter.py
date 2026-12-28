@@ -4921,6 +4921,22 @@ def test_json_fields_are_decoded_before_correlation(hunt_manager):
 
 
 @pytest.mark.unit
+def test_json_fields_maps_each_value_to_its_own_file(monkeypatch, tmpdir, hunt_manager):
+    monkeypatch.setattr(query_hunter_module, "get_staging_tmp_dir", lambda: str(tmpdir))
+    hunt = _json_fields_hunt(hunt_manager, json_fields=["script"], observable_mapping=[
+        ObservableMapping(field="script", type=F_FILE, file_name="script.txt"),
+    ])
+    (submission,) = hunt.process_query_results([{"script": '{"s":"one"}\n{"s":"two"}'}])
+
+    contents = []
+    for observable in submission.root.observables:
+        if observable.type == F_FILE:
+            with open(observable.full_path, "rb") as fp:
+                contents.append(fp.read())
+    assert sorted(contents) == [b"one", b"two"]
+
+
+@pytest.mark.unit
 def test_json_fields_rejects_the_group_by_field():
     with pytest.raises(ValueError, match="group_by"):
         default_hunt(group_by="ip_list", json_fields=["user_list", "ip_list"])
