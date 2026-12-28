@@ -110,6 +110,7 @@ class AlertMeta(BaseModel):
     disposition: str | None = None
     disposition_user_id: int | None = None
     disposition_user_name: str | None = None
+    disposition_time: str | None = Field(default=None, description="ISO 8601, UTC, with a Z suffix")
     owner_id: int | None = None
     owner_name: str | None = None
     owner_time: str | None = Field(default=None, description="ISO 8601, UTC, with a Z suffix")

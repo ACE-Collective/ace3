@@ -34,6 +34,47 @@ function dismiss_alert_updated_banner() {
     $("#alert_updated_banner").addClass("d-none");
 }
 
+// briefly highlights a header field check_alert_meta() just changed in place, so the
+// analyst sees which fields are live and which need the refresh the banner offers
+function flash_live_field(el) {
+    el.removeClass("live-field-updated");
+    void el[0].offsetWidth; // restart the animation if it is still running
+    el.addClass("live-field-updated");
+}
+
+// "2026-03-30T12:00:00.123Z" -> "2026-03-30 12:00:00 UTC"
+function format_utc_timestamp(iso) {
+    if (!iso)
+        return "";
+    return iso.substring(0, 19).replace("T", " ") + " UTC";
+}
+
+// the Owner and Disposition rows are only on the root alert view (analysis/alert.html);
+// on a sub-analysis view these selectors match nothing and the calls do nothing
+function update_owner_display(owner_name, owner_time) {
+    var row = $("#alert-owner-row");
+    if (!row.length)
+        return;
+    $("#alert-owner-value").text(owner_name ? owner_name + " @ " + format_utc_timestamp(owner_time) : "");
+    row.toggleClass("d-none", !owner_name);
+    flash_live_field($("#alert-owner-value"));
+}
+
+function update_disposition_display(disposition, user_name, disposition_time) {
+    var row = $("#alert-disposition-row");
+    if (!row.length)
+        return;
+    var is_open = !disposition || disposition === "OPEN";
+    var cell = $("#alert-disposition-value").empty();
+    if (!is_open) {
+        cell.append($("<b>").text(disposition));
+        cell.append(document.createTextNode(
+            " by " + (user_name || "unknown") + " @ " + format_utc_timestamp(disposition_time)));
+    }
+    row.toggleClass("d-none", is_open);
+    flash_live_field(cell);
+}
+
 function update_status_display(status, is_locked) {
     var el = $("#alert-status-value");
     if (is_locked) {
@@ -88,33 +129,44 @@ function check_alert_meta() {
             last_successful_check = Date.now();
             $("#ownership_check_warning").addClass("d-none");
 
-            // before the lock/status handling: current_alert_status et al are only
-            // rendered on the root alert view, so on sub-analysis views the block
-            // below throws into the catch handler and never returns here
             update_version_banner(data["version"]);
 
-            // update lock state and status field
-            var is_locked = data["is_locked"] === true;
-            var new_status = data["status"] || current_alert_status;
-            var lock_changed = is_locked !== current_alert_is_locked;
-            var status_changed = new_status !== current_alert_status;
+            // current_alert_is_locked and current_alert_status are only rendered on the
+            // root alert view (analysis/alert.html), not on a sub-analysis view
+            if (typeof current_alert_is_locked !== "undefined") {
+                var is_locked = data["is_locked"] === true;
+                var new_status = data["status"] || current_alert_status;
+                var lock_changed = is_locked !== current_alert_is_locked;
+                var status_changed = new_status !== current_alert_status;
 
-            if (lock_changed) {
-                current_alert_is_locked = is_locked;
-                update_lock_ui(is_locked);
+                if (lock_changed) {
+                    current_alert_is_locked = is_locked;
+                    update_lock_ui(is_locked);
+                }
+                if (lock_changed || status_changed) {
+                    current_alert_status = new_status;
+                    update_status_display(new_status, is_locked);
+                    flash_live_field($("#alert-status-value"));
+                }
             }
-            if (lock_changed || status_changed) {
-                current_alert_status = new_status;
-                update_status_display(new_status, is_locked);
+
+            var new_disposition = data["disposition"];
+            if (new_disposition && new_disposition !== current_alert_disposition) {
+                current_alert_disposition = new_disposition;
+                update_disposition_display(new_disposition, data["disposition_user_name"], data["disposition_time"]);
             }
 
             var response_owner_id = data["owner_id"] != null ? Number(data["owner_id"]) : null;
             var local_owner_id = current_alert_owner_id != null ? Number(current_alert_owner_id) : null;
 
-            if (response_owner_id !== null && response_owner_id !== local_owner_id) {
+            if (response_owner_id !== local_owner_id) {
                 current_alert_owner_id = response_owner_id;
                 current_alert_owner_name = data["owner_name"];
-                current_alert_owner_enabled = true;
+                current_alert_owner_enabled = response_owner_id !== null;
+                update_owner_display(data["owner_name"], data["owner_time"]);
+            }
+
+            if (response_owner_id !== null && response_owner_id !== local_owner_id) {
                 $("#alert_thief").text(data["owner_name"]);
 
                 if (data["owner_time"]) {
