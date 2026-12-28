@@ -2,6 +2,7 @@ import datetime
 import logging
 import tempfile
 import time
+from collections.abc import Container
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -126,8 +127,12 @@ class CorrelationEngine:
         # caller reaches a tracing helper before execute() has run.
         self._secrets: dict = {}
 
-    def execute(self, events: list[dict]) -> CorrelationResult:
-        """Execute correlation logic on the event stream."""
+    def execute(self, events: list[dict], incomplete_events: Container[int] = ()) -> CorrelationResult:
+        """Execute correlation logic on the event stream.
+
+        incomplete_events holds the id() of each event that lost data before correlation. No step runs on one:
+        it goes to alert like an event whose step failed, because what it lost may be what a step looks for.
+        """
         # reset source tracking so a reused engine instance starts from the hunt's primary type
         self._current_source = self.hunt_source_type
 
@@ -175,6 +180,18 @@ class CorrelationEngine:
 
             event = events[event_index]
             event_trace = EventTrace(event_index=event_index)
+
+            if id(event) in incomplete_events:
+                event_trace.outcome = "error"
+                event_trace.steps.append(StepTrace(
+                    description="json_fields lost a value of this event, so no step ran on it",
+                    step=ActionTrace(action_type="alert", error="a line of a json_fields field did not decode"),
+                ))
+                alert_events.append((event_index, event))
+                result.event_actions[event_index] = ActionResult(action_type="alert")
+                trace.event_traces.append(event_trace)
+                event_index += 1
+                continue
 
             event_t0 = time.perf_counter()
             try:

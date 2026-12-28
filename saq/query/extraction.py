@@ -231,8 +231,6 @@ def _process_mapping_values(
         if resolved_type is None:
             return
 
-    decoded_observed_value: Optional[bytes] = None
-
     for observed_value in interpret_event_value(mapping, event, field_override=field_override):
         if not observed_value:
             continue
@@ -246,6 +244,7 @@ def _process_mapping_values(
             continue
 
         if resolved_type == F_FILE:
+            decoded_observed_value: Optional[bytes] = None
             if mapping.file_decoder is not None:
                 decoded_observed_value = decode_value(observed_value, mapping.file_decoder)
 

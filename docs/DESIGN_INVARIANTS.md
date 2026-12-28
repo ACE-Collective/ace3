@@ -563,9 +563,12 @@ is written there, change the tag to point at it.
 - **The extra fields on the `completed hunt <name>` INFO record are a contract that SVS and
   operators query.** See `saq/collectors/hunter/base_hunter.py::Hunt.execute_with_lock`.
   [docs/HUNTS.md]
-- **A correlate error or timeout never drops an event; the event falls through to alert.** See
-  `saq/collectors/hunter/correlation/engine.py::CorrelationEngine.execute`.
-  [docs/CORRELATION_HUNTS.md]
+- **A correlate error or timeout never drops an event; the event falls through to alert.** So does
+  an event that lost a line of a `json_fields` field, whose dedup key carries a hash of what it
+  lost, so an event that lost something else is never its duplicate. See
+  `saq/collectors/hunter/correlation/engine.py::CorrelationEngine.execute` and
+  `saq/collectors/hunter/query_hunter.py::QueryHunt._decode_json_fields`.
+  [docs/CORRELATION_HUNTS.md, docs/HUNTS.md]
 - **Hunt templates bind only `_event` and `_events`, and command output is sanitized against
   the credential store.** See
   `saq/collectors/hunter/correlation/validation.py::check_templates_for_removed_names` and

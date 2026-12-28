@@ -161,6 +161,8 @@ If any step fails for any reason — a command exits non-zero, a query source is
 
 This is a fail-safe: the correlation pipeline can never silently drop an event as a result of an error. If you want different behavior for an expected failure mode, express it explicitly using `when` conditions rather than relying on errors.
 
+An event that lost a value because a line of one of the hunt's [`json_fields`](HUNTS.md#json_fields-list-of-strings-optional) did not decode is handled the same way: no step runs on it, its outcome is `error`, and it is alerted.
+
 Note the two distinct timeouts: a *command-level* timeout (the `command.timeout` setting below) is one of the step failures above — it stops the event and records an `error` outcome. The *correlate-level* timeout (the `timeout` setting under [Correlate](#correlate)) is the overall run budget — when it expires the event is recorded with a `timeout` outcome instead. Both fall through to an alert.
 
 The `type` field specifies the type of the command. The following types are supported.

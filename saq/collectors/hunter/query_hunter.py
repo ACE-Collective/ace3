@@ -5,6 +5,7 @@
 
 import copy
 import datetime
+import json
 import logging
 import os
 import os.path
@@ -39,6 +40,7 @@ from saq.observables.mapping import (
     RelationshipMapping,
 )
 from saq.query.config import BaseQueryConfig, SummaryDetailConfig, load_query_from_file
+from saq.query.decoder import decode_json_line
 from saq.query.template_rendering import (
     UndefinedError,
     render_event_template,
@@ -60,7 +62,7 @@ from saq.collectors.hunter.correlation.schema import (
     TransformConfig,
 )
 from saq.collectors.hunter.correlation.trace import CorrelationTrace
-from saq.util import abs_path, create_timedelta, local_time
+from saq.util import abs_path, create_timedelta, local_time, sha256_str
 
 QUERY_DETAILS_SEARCH_ID = "search_id"
 QUERY_DETAILS_SEARCH_LINK = "search_link"
@@ -133,6 +135,10 @@ class QueryHuntConfig(HuntConfig, BaseQueryConfig):
     query_timeout: Optional[str] = Field(default_factory=lambda: get_config().query_hunter.query_timeout, description="The timeout for the query (in HH:MM:SS format).")
     auto_append: str = Field(default="", description="The string to append to the query after the time spec. By default this is an empty string.")
     dedup_key: Optional[str] = Field(default=None, description="Optional Jinja2 template for deduplication. When set, submissions get a key enabling the DuplicateSubmissionFilter to suppress duplicates.")
+    json_fields: list[str] = Field(
+        default_factory=list,
+        description="Event fields that hold one JSON value per line. Each is decoded to a list as soon as the query returns."
+    )
     correlate: Optional[CorrelateConfig] = Field(default=None, description="Optional correlation configuration for advanced event processing.")
 
     @model_validator(mode='after')
@@ -148,6 +154,14 @@ class QueryHuntConfig(HuntConfig, BaseQueryConfig):
             raise ValueError(
                 "Either 'time_range' or 'time_ranges' with a TIMESPEC entry must be specified"
             )
+        return self
+
+    @model_validator(mode='after')
+    def validate_group_by_is_not_a_json_field(self):
+        """Grouping by a decoded list would make an alert per value, and original_events, which keep the
+        text the backend returned, could not be matched to them."""
+        if self.group_by in self.json_fields:
+            raise ValueError(f"group_by cannot name a field in json_fields: {self.group_by}")
         return self
 
 class QueryHunt(Hunt):
@@ -897,6 +911,52 @@ class QueryHunt(Hunt):
                          self.name, self.uuid, self.type, group_value, kind, owner.uuid,
                          extra={**owner.log_fields(), "hunt_uuid": self.uuid, "group_value": group_value})
 
+    def _decode_json_fields(self, events: list[dict]) -> dict[int, tuple[dict, list[str]]]:
+        """Replaces the text of each json_fields field, which holds one JSON value per line, with the list of
+        those values. A line that is not one JSON value loses only itself.
+
+        Returns each event that lost a line, with those lines, by id(), which is how it is still found after
+        correlation has moved it. Holding the event keeps its id() from being reused."""
+        incomplete_events: dict[int, tuple[dict, list[str]]] = {}
+        for field in self.config.json_fields:
+            dropped: list[str] = []
+            first_error: Optional[ValueError] = None
+
+            for event in events:
+                if field not in event or isinstance(event[field], list):
+                    continue
+
+                text = event[field]
+                if not isinstance(text, str):
+                    # null, or a lone value the backend's client already parsed
+                    text = json.dumps(text, default=str)
+
+                values: list[str] = []
+                # not splitlines(), which also splits on characters that JSON leaves as they are inside a value
+                for line in text.split("\n"):
+                    try:
+                        value = decode_json_line(line, f"field {field} of hunt {self.uuid}")
+                    except ValueError as e:
+                        # logged once for the field, below
+                        dropped.append(line)
+                        first_error = first_error or e
+                        incomplete_events.setdefault(id(event), (event, []))[1].append(line)
+                        continue
+                    if value is not None:
+                        values.append(value)
+
+                event[field] = values
+
+            if dropped:
+                logging.error(
+                    "hunt %s (uuid=%s, type=%s): dropped %s lines of json_fields field %s that are not one JSON "
+                    "value each, the first is %r",
+                    self.name, self.uuid, self.type, len(dropped), field, dropped[0][:200],
+                    exc_info=first_error,
+                    extra={"hunt_uuid": self.uuid, "field": field, "dropped_lines": len(dropped)})
+
+        return incomplete_events
+
     def process_query_results(self, query_results, **kwargs) -> Optional[list[Submission]]:
         if query_results is None:
             return None
@@ -912,6 +972,8 @@ class QueryHunt(Hunt):
         if self.config.correlate is not None or self.manual_hunt:
             self.original_query_results = copy.deepcopy(query_results)
 
+        incomplete_events = self._decode_json_fields(query_results)
+
         if self.config.correlate is not None:
             from saq.collectors.hunter.correlation.engine import CorrelationEngine
             engine = CorrelationEngine(
@@ -925,7 +987,7 @@ class QueryHunt(Hunt):
                 hunt_name=self.name,
                 hunt_uuid=self.uuid,
             )
-            result = engine.execute(query_results)
+            result = engine.execute(query_results, incomplete_events)
             self.correlation_trace = result.trace
             # captured rendered query results, exposed so the validator can save them
             # for fast offline replay (see validate.py --save-correlate-results)
@@ -982,7 +1044,7 @@ class QueryHunt(Hunt):
         def _create_submission(event: dict):
             return Submission(self.create_root_analysis(event))
 
-        def _compute_dedup_key(event: dict) -> Optional[str]:
+        def _compute_dedup_key(event: dict, lost_lines: list[str]) -> Optional[str]:
             if not self.dedup_key:
                 return None
             try:
@@ -992,7 +1054,12 @@ class QueryHunt(Hunt):
             if not value:
                 return None
             # prefixed so hunts never share keys, and so dedup_key_hunt_uuid can tell the hunt
-            return f"{self.uuid}:{value}"
+            key = f"{self.uuid}:{value}"
+            if lost_lines:
+                # tells apart events that differ only in what they lost. sorted, because a backend can return
+                # the same event's lines in another order the next time
+                key += ":" + sha256_str("\n".join(sorted(lost_lines)))
+            return key
 
         event_grouping = {} # key = self.group_by field value, value = Submission
 
@@ -1040,6 +1107,7 @@ class QueryHunt(Hunt):
             event_time_source = EventTimeSource.EVENT
             if event_time is None:
                 event_time, event_time_source = local_time(), EventTimeSource.QUERY_TIME
+            _, lost_lines = incomplete_events.get(id(event), (event, []))
             event = self.wrap_event(event)
 
             # use shared extraction pipeline
@@ -1089,7 +1157,7 @@ class QueryHunt(Hunt):
             # if we are NOT grouping then each row is an alert by itself
             if self.group_by != "ALL" and (self.group_by is None or self.group_by not in event):
                 submission = _create_submission(event)
-                submission.key = _compute_dedup_key(event)
+                submission.key = _compute_dedup_key(event, lost_lines)
                 submission.root.set_event_time(event_time, event_time_source)
 
                 # Apply correlation overrides
@@ -1140,7 +1208,7 @@ class QueryHunt(Hunt):
                 for grouping_target in grouping_targets:
                     if grouping_target not in event_grouping:
                         event_grouping[grouping_target] = _create_submission(event)
-                        event_grouping[grouping_target].key = _compute_dedup_key(event)
+                        event_grouping[grouping_target].key = _compute_dedup_key(event, lost_lines)
                         # associate the submission with its group value so the manager can record
                         # per-group last_alert_time without re-deriving the grouping
                         event_grouping[grouping_target].group_value = grouping_target
