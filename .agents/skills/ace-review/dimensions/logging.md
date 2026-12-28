@@ -8,6 +8,7 @@ Read first: `AGENTS.md` § Engineering values → Logging, and `saq/error/report
 
 **Caught exceptions logged without their traceback.** Look at every `except` the change adds or modifies.
 - If it logs, it must log at ERROR with the traceback: `logging.exception(...)`, `exc_info=` at ERROR, or `log_loop_exception(e, "<context>")`. The root logger's `ErrorReportHandler` turns any of those into the error report and the monitor event.
+- A failure that is a state ACE found rather than an exception it caught (a module that is not configured, a tool the node cannot run) is logged with `log_error_report(message, cause=..., extra=...)` (`saq/error/reporting.py`), which gets the same report. Flag an exception made up only to pass as `exc_info=`.
 - Flag `logging.error(...)` without `exc_info`, `logging.warning(str(e))` and `print(...)` used instead.
 - A long-running loop's catch-all uses `log_loop_exception()`, which is quiet during shutdown. `logging.exception()` there logs an ERROR line per iteration while the peers go away.
 - A connection failure to a peer (redis, qdrant, a remote node) is allowed to use `log_peer_unavailable(e, context)` and fall through.

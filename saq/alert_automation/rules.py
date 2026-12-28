@@ -35,7 +35,7 @@ from saq.configuration.config import get_config
 from saq.configuration.schema import AlertAutomationRuleConfig, AlertAutomationStepConfig
 from saq.constants import DISPOSITION_OPEN
 from saq.database.pool import remove_all_sessions
-from saq.error.reporting import log_loop_exception
+from saq.error.reporting import log_error_report, log_loop_exception
 
 MODE_DRY_RUN = "dry_run"
 MODE_ENFORCE = "enforce"
@@ -268,20 +268,15 @@ def _log_fields(rule: Rule, alert_uuid: str, action_type: Optional[str] = None) 
     return fields
 
 
-def _log_error(message: str, extra: dict) -> None:
-    # at ERROR with an exception, so an operator gets an error report, and one report per message
-    logging.error(message, exc_info=RuntimeError(message), extra=extra)
-
-
 def _saved(rule: Rule, run: Run, hold: bool = False) -> bool:
     """save_run(), logging at ERROR when another sweep has the run: it claimed the run after this
     sweep's lease ran out, so an action may run twice."""
     if save_run(run, hold):
         return True
 
-    _log_error(f"alert automation rule {rule.name}: another sweep claimed the run on alert {run.alert_uuid} "
-               f"while this one had it, after its {RUN_LEASE_SECONDS}s lease ran out; what this sweep did "
-               f"since its last save is not recorded", _log_fields(rule, run.alert_uuid))
+    log_error_report(f"alert automation rule {rule.name}: another sweep claimed the run on alert {run.alert_uuid} "
+                     f"while this one had it, after its {RUN_LEASE_SECONDS}s lease ran out; what this sweep did "
+                     f"since its last save is not recorded", extra=_log_fields(rule, run.alert_uuid))
     return False
 
 
@@ -313,9 +308,9 @@ def process_alert(rule: Rule, alert_uuid: str, evidence: dict, state: Optional[A
     if recorded != configured:
         # the rule was edited after the run started: which of its actions are done is not known
         run.status = RUN_FAILED
-        _log_error(f"alert automation rule {rule.name}: its actions are now {', '.join(configured)}, but its "
-                   f"run on alert {alert_uuid} was started for {', '.join(recorded)}; the run is marked "
-                   f"failed and nothing more runs", _log_fields(rule, alert_uuid))
+        log_error_report(f"alert automation rule {rule.name}: its actions are now {', '.join(configured)}, but its "
+                         f"run on alert {alert_uuid} was started for {', '.join(recorded)}; the run is marked "
+                         f"failed and nothing more runs", extra=_log_fields(rule, alert_uuid))
         _saved(rule, run)
         return
 
@@ -349,8 +344,8 @@ def process_alert(rule: Rule, alert_uuid: str, evidence: dict, state: Optional[A
                 _saved(rule, run)
             # nothing was done, so the run is deleted and the rule considers the alert again on a later sweep
             elif not delete_run(run):
-                _log_error(f"alert automation rule {rule.name}: another sweep claimed the run on alert "
-                           f"{alert_uuid} while this one had it, so it was not deleted", extra)
+                log_error_report(f"alert automation rule {rule.name}: another sweep claimed the run on alert "
+                                 f"{alert_uuid} while this one had it, so it was not deleted", extra=extra)
             return
 
         record["attempts"] += 1

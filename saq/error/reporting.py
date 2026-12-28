@@ -10,6 +10,7 @@ from typing import Optional
 
 from saq.configuration.config import get_config
 from saq.environment import get_base_dir, get_data_dir
+from saq.error.formatter import ExceptionFormatter
 from saq.logging import format_extra_field, iter_extra_fields
 from saq.monitor import emit_monitor
 from saq.monitor_definitions import MONITOR_ERROR_REPORT
@@ -26,10 +27,25 @@ MAX_REMEMBERED_CAUSES = 1024
 
 _monotonic = time.monotonic
 
+# the extra field log_error_report() sets: the cause of a failure ACE found in a state rather than caught as an
+# exception, which ErrorReportHandler reports in place of a traceback
+REPORT_CAUSE_FIELD = "error_report_cause"
+
+
+def log_error_report(message: str, cause: Optional[str] = None, extra: Optional[dict] = None) -> None:
+    """Logs message at ERROR, and has ErrorReportHandler report it, for a failure that is a state ACE found (a
+    module that is not configured, a tool this node cannot run) rather than an exception it caught, which
+    logging.exception() reports. Like a traceback's, its report is written once per cause from one line every
+    REPEAT_WINDOW_SECONDS: the cause is the message unless given, so leave what differs per item (the observable,
+    the file) out of cause, or each item reports on its own."""
+    logging.error(message, extra={**(extra or {}), REPORT_CAUSE_FIELD: message if cause is None else cause},
+                  stacklevel=2)
+
 
 def write_error_report(exc_info: ExcInfo, record: Optional[logging.LogRecord]=None, skipped: int = 0) -> Optional[str]:
     """Write an error report for exc_info and emit the error report monitor event. skipped is how many
-    repeats of its cause ErrorReportHandler did not report since it last reported it.
+    repeats of its cause ErrorReportHandler did not report since it last reported it. With no exception in
+    exc_info, the report is of record's log_error_report() cause and the line that logged it.
 
     Returns the path of the report, or None if it could not be written. Never raises: it
     runs on paths that are already handling a failure, including inside a log call."""
@@ -60,23 +76,32 @@ def write_error_report(exc_info: ExcInfo, record: Optional[logging.LogRecord]=No
             if skipped:
                 fp.write(f"SKIPPED REPEATS: {skipped} since the last report of this cause\n\n")
 
-            fp.write("EXCEPTION\n")
-            fp.write(str(reported_exception))
-            fp.write("\n\nSTACK TRACE\n")
+            if exc_type is None:
+                # no exception was raised, so there is no traceback: the cause and where it was logged say it all
+                reported = str(getattr(record, REPORT_CAUSE_FIELD, None) if record is not None else None)
+                stack_trace = ""
+                final_source = f"{record.pathname}:{record.lineno}" if record is not None else ""
+                fp.write("CAUSE\n")
+                fp.write(reported)
+                fp.write("\n")
+            else:
+                reported = str(reported_exception)
+                fp.write("EXCEPTION\n")
+                fp.write(reported)
+                fp.write("\n\nSTACK TRACE\n")
 
-            from saq.error.formatter import ExceptionFormatter
-            formatter = ExceptionFormatter()
-            stack_trace, final_source = formatter.format_traceback(tb)
+                formatter = ExceptionFormatter()
+                stack_trace, final_source = formatter.format_traceback(tb)
 
-            fp.write(stack_trace)
-            fp.write("\n\nEXCEPTION SOURCE\n")
-            fp.write(final_source)
-            fp.write("\n")
+                fp.write(stack_trace)
+                fp.write("\n\nEXCEPTION SOURCE\n")
+                fp.write(final_source)
+                fp.write("\n")
 
         emit_monitor(MONITOR_ERROR_REPORT, {
             "message": message,
             "transaction_id": transaction_id,
-            "exception": str(reported_exception),
+            "exception": reported,
             "stack_trace": stack_trace,
             "exception_source": final_source,
             "skipped_repeats": skipped,
@@ -90,10 +115,10 @@ def write_error_report(exc_info: ExcInfo, record: Optional[logging.LogRecord]=No
 
 
 class ErrorReportHandler(logging.Handler):
-    """Writes an error report for every record at ERROR or above that carries a traceback
-    and was logged by ACE's own code, so logging.exception() is all a caller has to know
-    about, once per cause per REPEAT_WINDOW_SECONDS. initialize_logging() installs it on the
-    root logger."""
+    """Writes an error report for every record at ERROR or above that carries a traceback, or the
+    cause log_error_report() gives it, and was logged by ACE's own code, so logging.exception() or
+    log_error_report() is all a caller has to know about, once per cause per REPEAT_WINDOW_SECONDS.
+    initialize_logging() installs it on the root logger."""
 
     def __init__(self):
         super().__init__(level=logging.ERROR)
@@ -105,14 +130,17 @@ class ErrorReportHandler(logging.Handler):
     def _skipped_since_last_report(self, record: logging.LogRecord) -> Optional[int]:
         """None when record's cause was reported within the window, else the repeats skipped since its last
         report (0 for a cause not reported before)."""
-        exc_type, exception, _ = record.exc_info
-        try:
-            text = str(exception)
-        except Exception:
-            # without its text this is not known to be a repeat of anything, so it is reported
-            return 0
+        exc_type, exception, _ = record.exc_info or (None, None, None)
+        if exc_type is None:
+            cause = (record.pathname, record.lineno, None, None, str(getattr(record, REPORT_CAUSE_FIELD)))
+        else:
+            try:
+                text = str(exception)
+            except Exception:
+                # without its text this is not known to be a repeat of anything, so it is reported
+                return 0
 
-        cause = (record.pathname, record.lineno, exc_type.__module__, exc_type.__qualname__, text)
+            cause = (record.pathname, record.lineno, exc_type.__module__, exc_type.__qualname__, text)
         now = _monotonic()
         last = self._causes.get(cause)
         if last is not None and now - last[0] < REPEAT_WINDOW_SECONDS:
@@ -127,7 +155,8 @@ class ErrorReportHandler(logging.Handler):
 
     def emit(self, record: logging.LogRecord):
         # logging.exception() outside an except block records (None, None, None)
-        if not record.exc_info or record.exc_info[0] is None:
+        has_traceback = bool(record.exc_info) and record.exc_info[0] is not None
+        if not has_traceback and getattr(record, REPORT_CAUSE_FIELD, None) is None:
             return
 
         # only code in the checkout (integrations included) writes reports. a third-party
@@ -154,7 +183,7 @@ class ErrorReportHandler(logging.Handler):
 
         self._reporting.active = True
         try:
-            write_error_report(record.exc_info, record=record, skipped=skipped)
+            write_error_report(record.exc_info if has_traceback else (None, None, None), record=record, skipped=skipped)
         finally:
             self._reporting.active = False
 

@@ -311,5 +311,9 @@ def test_exiftool_that_cannot_run_is_an_error(root_analysis, monkeypatch, caplog
 
     assert analysis.error == "exiftool did not finish"
     assert analysis.get_observables_by_type(F_FILE) == []
-    assert any(r.levelno == logging.ERROR and r.exc_info and "cannot run /nonexistent/exiftool in the sandbox" in r.getMessage()
-               for r in caplog.records)
+    # reported once per cause, which leaves out the file
+    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR
+                 and "cannot run /nonexistent/exiftool in the sandbox" in r.getMessage()]
+    assert record.error_report_cause.endswith(
+        "cannot run /nonexistent/exiftool in the sandbox: /nonexistent/exiftool not found")
+    assert record.path not in record.error_report_cause

@@ -29,6 +29,7 @@ from saq.configuration import config as config_module
 from saq.configuration.config import get_config
 from saq.configuration.loader import load_configuration
 from saq.configuration.schema import ACEConfig
+from saq.error.reporting import REPORT_CAUSE_FIELD
 from saq.constants import (
     ANALYSIS_MODE_ANALYSIS,
     DISPOSITION_SIMULATED,
@@ -885,6 +886,14 @@ def logged_with(caplog: pytest.LogCaptureFixture, level: int, **fields) -> list[
     """The records caplog captured at level whose extra={} fields include fields."""
     return [r for r in caplog.records
             if r.levelno == level and all(getattr(r, key, None) == value for key, value in fields.items())]
+
+
+def the_reported_error(caplog: pytest.LogCaptureFixture, **fields) -> logging.LogRecord:
+    """The one ERROR record with fields in its extra={}, logged by log_error_report(), which gives an error
+    report its cause in place of a traceback."""
+    (record,) = logged_with(caplog, logging.ERROR, **fields)
+    assert getattr(record, REPORT_CAUSE_FIELD, None)
+    return record
 
 
 def the_error_with_traceback(caplog: pytest.LogCaptureFixture, **fields) -> logging.LogRecord:

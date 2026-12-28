@@ -115,9 +115,9 @@ removed or is gone.
   a confirmed delivery's, including deliveries a module added to the tree after the original ones.
 
 An observable that yields no remediation target means the backstop does not exist for it. That is
-logged at ERROR with the alert uuid and the observable, with an exception that names only the
-observable type, so the operator who has to fix the remediation configuration gets an error report
-once per type every ten minutes. An alert with no observable to remediate skips the action.
+logged at ERROR with the alert uuid and the observable through `log_error_report()`, with a cause
+that names only the observable type, so the operator who has to fix the remediation configuration
+gets an error report once per type every ten minutes. An alert with no observable to remediate skips the action.
 
 ### `comment`
 
