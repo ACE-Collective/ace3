@@ -2,6 +2,7 @@ import json
 from enum import Enum
 from typing import Optional
 
+from saq.logging import utf8_safe
 from saq.util.strings import decode_ascii_hex, decode_base64
 
 
@@ -49,4 +50,5 @@ def decode_json_line(line: str, source: str) -> Optional[str]:
     if not isinstance(value, str):
         raise ValueError(f"{source} has a line that is not one JSON value")
 
-    return value if value.strip() else None
+    # JSON can escape half of a surrogate pair, and UTF-8 cannot encode the string that makes
+    return utf8_safe(value) if value.strip() else None

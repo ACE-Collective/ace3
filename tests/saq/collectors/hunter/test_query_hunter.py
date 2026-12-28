@@ -4825,6 +4825,8 @@ def test_json_fields_maps_one_observable_per_line(hunt_manager):
     # a backend that parsed a lone value itself
     (7, ["7"]),
     ({"c": "x"}, ["x"]),
+    # half of a surrogate pair, which UTF-8 cannot encode, stays an escape; a whole pair is its character
+    ('{"c":"cmd \\ud83d x"}\n{"c":"\\ud83d\\ude00"}', ["cmd \\ud83d x", "\U0001F600"]),
 ])
 @pytest.mark.unit
 def test_json_fields_decodes_the_field_to_a_list(hunt_manager, caplog, value, expected):
@@ -4995,14 +4997,14 @@ def test_json_fields_maps_each_value_to_its_own_file(monkeypatch, tmpdir, hunt_m
     hunt = _json_fields_hunt(hunt_manager, json_fields=["script"], observable_mapping=[
         ObservableMapping(field="script", type=F_FILE, file_name="script.txt"),
     ])
-    (submission,) = hunt.process_query_results([{"script": '{"s":"one"}\n{"s":"two"}'}])
+    (submission,) = hunt.process_query_results([{"script": '{"s":"one"}\n{"s":"two \\ud83d"}'}])
 
     contents = []
     for observable in submission.root.observables:
         if observable.type == F_FILE:
             with open(observable.full_path, "rb") as fp:
                 contents.append(fp.read())
-    assert sorted(contents) == [b"one", b"two"]
+    assert sorted(contents) == [b"one", b"two \\ud83d"]
 
 
 @pytest.mark.unit
