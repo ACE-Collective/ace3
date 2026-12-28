@@ -4920,6 +4920,75 @@ def test_json_fields_are_decoded_before_correlation(hunt_manager):
     assert [d.content for d in root.summary_details] == ["10.0.0.1 and 10.0.0.2"]
 
 
+_LINES_KNOWN_AND_BAD = '{"ip":"10.0.0.1"}\n{"ip":"8.8.'
+
+
+@pytest.mark.parametrize("when", [
+    "{{ _event.ip_list | reject('in', ['10.0.0.1']) | list | length == 0 }}",  # no unknown value
+    "{{ _event.ip_list | select('in', ['8.8.8.8']) | list | length == 0 }}",   # no value of a watchlist
+])
+@pytest.mark.unit
+def test_json_fields_bad_line_alerts_past_a_filter(hunt_manager, when):
+    """The value that was lost may be the one the filter looks for."""
+    hunt = _json_fields_hunt(hunt_manager, correlate=CorrelateConfig.model_validate({"logic": [{
+        "when": {"type": "jinja", "value": when},
+        "execute": [{"action": "filter"}],
+    }]}))
+    submissions = hunt.process_query_results([
+        {"id": "known", "ip_list": '{"ip":"10.0.0.1"}'},
+        {"id": "damaged", "ip_list": _LINES_KNOWN_AND_BAD},
+        {"id": "unknown", "ip_list": '{"ip":"10.0.0.1"}\n{"ip":"8.8.8.8"}'},
+    ])
+
+    assert [s.root.details["events"][0]["id"] for s in submissions] == ["damaged", "unknown"]
+    assert [t.outcome for t in hunt.correlation_trace.event_traces] == ["filter", "error", "alert"]
+
+    # the alert says why no step ran, and carries the tag of any other hunt error
+    damaged, intact = [s.root for s in submissions]
+    trace, = damaged.details["correlation_trace"]["event_traces"]
+    step, = trace["steps"]
+    assert "json_fields" in step["description"]
+    assert step["step"]["error"]
+    assert damaged.has_tag("warning:hunt_error")
+    assert not intact.has_tag("warning:hunt_error")
+
+
+@pytest.mark.unit
+def test_json_fields_bad_line_alerts_after_a_merge_moves_the_event(hunt_manager):
+    """A stream merge puts the event at another index and starts the steps again."""
+    hunt = _json_fields_hunt(hunt_manager, correlate=CorrelateConfig.model_validate({"logic": [
+        {"transform": {
+            "type": "stream", "method": "merge",
+            "command": {"type": "query", "source": "splunk", "query": "index=other"},
+            "merge_time_spec": {"l_field": "t", "l_format": "%Y-%m-%d", "r_field": "t", "r_format": "%Y-%m-%d"},
+        }},
+        {"when": {"type": "jinja", "value": "{{ true }}"}, "execute": [{"action": "filter"}]},
+    ]}))
+    hunt._correlate_replay_results = [
+        {"source": "splunk", "query": "index=other", "results": [{"id": "merged", "t": "2026-01-01"}]},
+    ]
+    submissions = hunt.process_query_results([
+        {"id": "intact", "t": "2026-01-02", "ip_list": '{"ip":"10.0.0.1"}'},
+        {"id": "damaged", "t": "2026-01-03", "ip_list": _LINES_KNOWN_AND_BAD},
+    ])
+
+    assert [s.root.details["events"][0]["id"] for s in submissions] == ["damaged"]
+
+
+@pytest.mark.parametrize("group_by", [None, "user"])
+@pytest.mark.unit
+def test_json_fields_bad_line_gets_no_dedup_key(hunt_manager, group_by):
+    """Events that differ only in the lines they lost would share a key, and all but one be dropped."""
+    hunt = _json_fields_hunt(hunt_manager, group_by=group_by, dedup_key="{{ ip_list | join(',') }}")
+    submissions = hunt.process_query_results([
+        {"user": "a", "ip_list": _LINES_KNOWN_AND_BAD},
+        {"user": "b", "ip_list": '{"ip":"10.0.0.1"}\n{"ip":"9.9.'},
+        {"user": "c", "ip_list": '{"ip":"10.0.0.1"}'},
+    ])
+
+    assert [s.key for s in submissions] == [None, None, f"{hunt.uuid}:10.0.0.1"]
+
+
 @pytest.mark.unit
 def test_json_fields_maps_each_value_to_its_own_file(monkeypatch, tmpdir, hunt_manager):
     monkeypatch.setattr(query_hunter_module, "get_staging_tmp_dir", lambda: str(tmpdir))

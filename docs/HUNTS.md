@@ -487,7 +487,8 @@ observable_mapping:
 - An object that holds a single value becomes that value, at any depth: `{"client":{"ip":"10.0.0.1"}}` is `10.0.0.1`. A line that is a plain JSON value (`"10.0.0.1"`) is taken as it is.
 - Every value is text. Numbers and booleans keep the text the query wrote: `1.50` stays `1.50`.
 - `{}`, null and blank values are skipped, and an empty field becomes an empty list. A missing field stays missing, and a field that is already a list is left alone.
-- A line that does not hold exactly one value is dropped. The field keeps its other values, the event is still processed, and ACE logs one ERROR per execution that names the hunt and the field.
+- A line that does not hold exactly one value is dropped. The field keeps its other values, and ACE logs one ERROR per execution that names the hunt and the field.
+- An event that lost a line alerts, because the lost value may be the one that mattered. No correlate step runs on it, so a `filter` cannot remove it, and it is treated like an event whose step failed (see [Error handling](CORRELATION_HUNTS.md#error-handling)). As for that event, a `stop`, `discard` or stream `mutate` that another event triggers still applies to it. It gets no `dedup_key`, so it can alert again when a later execution returns it. In a grouped hunt, the group has no `dedup_key` when its first event lost a line.
 - `group_by` cannot name a field in `json_fields`: the hunt fails to load.
 - The `original_events` of a correlated hunt keep the text the backend returned.
 - The results of queries that a correlate step runs are not decoded.
