@@ -168,11 +168,10 @@ rule:
   # format:
   # - fields: [<field_name_1>, <field_name_2>, ...] (must specify at least one field)
   #   field_lookup_type: <key|dot> (optional, defaults to key)
-  #   field_format: json_list (optional; the field is a JSON array in a string, mapped to one observable per item)
   #   value: "<OPTIONAL value to use for the observable>" (optional; if not specified, the value of the first field is used)
   #   type: <observable_type> (required)
   #   time: <true|false> (optional, defaults to false)
-  #   limit: <int> (optional; caps how many observables this entry emits from a list field / json_list / wildcard / value template)
+  #   limit: <int> (optional; caps how many observables this entry emits from a list field / wildcard / value template)
   #   directives: [<directive_1>, <directive_2>, ...] (optional)
   #   tags: [<tag_1>, <tag_2>, ...] (optional)
   #
@@ -646,28 +645,6 @@ Controls how each entry in `fields` is resolved against the event. Defaults to `
 
 With `field_lookup_type: dot`, a `*` segment in the path iterates every item of a list field and plucks the remaining sub-key from each (e.g. `correlated_logs.*.username`). List items missing that sub-key are skipped, an empty list yields no observables, and a missing top-level list key is treated as the field not being present.
 
-### `field_format` (string, optional)
-
-Says how the text of a field encodes its values. The only format is `json_list`: the field is a string that holds a JSON array, and each item of the array becomes one observable. Without `field_format`, a string maps as one value, even when it looks like a JSON array.
-
-Use it when the query backend cannot return a list. Joining the values with a separator and splitting them again breaks any value that contains the separator (a command line with a newline, a user agent with a comma). In a JSON array each value is a quoted string, so nothing inside it can split it. Have the query encode each value as JSON *before* it aggregates them, join the encoded values with `,`, and put `[` and `]` around the result. Encoding after the aggregation encodes the joined text as one value.
-
-```yaml
-# source_ips arrives as the string '["10.0.0.1","10.0.0.2"]'
-observable_mapping:
-  - field: source_ips
-    field_format: json_list
-    type: ip
-```
-
-- `ignored_values` and `limit` apply to each item, as they do for a field that is a real list.
-- Numbers and booleans written without quotes keep their text: `1.50` maps as `1.50`, not `1.5`.
-- Items that are null, blank, an object or an array are skipped, and do not count toward `limit`.
-- A field that is not a JSON array creates no observable, and ACE logs an ERROR that names the field.
-- `field_format` cannot be combined with a `value` template: the hunt fails to load.
-
-If the query's aggregate stops at a limit, the array it returns is shorter but still valid, so ACE cannot tell that values are missing. Set that limit explicitly in the query.
-
 ### `type` (string)
 
 Defines the type of observable to add to ACE.
@@ -710,7 +687,7 @@ A list of regex patterns to ignore when mapping the observable. Patterns are mat
 
 ### `limit` (integer, optional)
 
-Caps how many observables a single mapping entry emits when a list-valued field, a `json_list` field, a `*` wildcard path, or a Jinja `value` template expands to many values.
+Caps how many observables a single mapping entry emits when a list-valued field, a `*` wildcard path, or a Jinja `value` template expands to many values.
 
 ### `time` (boolean, optional)
 

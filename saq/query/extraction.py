@@ -1,7 +1,6 @@
 # vim: sw=4:ts=4:et:cc=120
 
 import datetime
-import json
 import logging
 import re
 from dataclasses import dataclass
@@ -14,7 +13,6 @@ from saq.analysis.observable import Observable
 from saq.constants import F_FILE, SUMMARY_DETAIL_FORMAT_JINJA
 from saq.observables.generator import create_observable
 from saq.observables.mapping import (
-    FieldFormat,
     ObservableMapping,
     RelationshipMapping,
     apply_mapping_properties,
@@ -107,31 +105,6 @@ class FileContent(BaseModel):
     display_value: Optional[str] = Field(default=None, description="The display value to use for the file observable.")
 
 
-def _decode_json_list(field_name: str, value) -> list[str]:
-    """Decode a field holding a JSON array in a string into the text of its items.
-
-    Null, blank, object and array items are not values and are dropped. Raises ValueError for
-    anything but a JSON array.
-    """
-    try:
-        # the parse_* hooks keep the text the query wrote: 1.50 and 1e5 would come back as 1.5 and 100000.0
-        items = json.loads(value, parse_int=str, parse_float=str, parse_constant=str)
-    except (ValueError, TypeError, RecursionError) as e:
-        # the decoder's own message says where in the text it failed, which would make every
-        # event a cause of its own to ErrorReportHandler, with an error report each
-        raise ValueError(f"field {field_name!r} is not a JSON array") from e
-
-    if not isinstance(items, list):
-        raise ValueError(f"field {field_name!r} is not a JSON array")
-
-    return [
-        # str() would turn the JSON text true into True
-        json.dumps(item) if isinstance(item, bool) else item
-        for item in items
-        if not isinstance(item, (list, dict)) and not _is_blank_value(item)
-    ]
-
-
 def interpret_event_value(observable_mapping: ObservableMapping, event: dict, field_override: str = None) -> list[str]:
     """Interprets the event value(s) for the given event and observable mapping.
 
@@ -159,15 +132,6 @@ def interpret_event_value(observable_mapping: ObservableMapping, event: dict, fi
         )
         if not success:
             raise KeyError(field_name)
-        if observable_mapping.field_format == FieldFormat.JSON_LIST:
-            try:
-                observed_value = _decode_json_list(field_name, observed_value)
-            except ValueError:
-                # never fall back to the raw text: it would map as one bogus value
-                logging.exception(
-                    "observable mapping field %r has field_format json_list but is not a JSON array, "
-                    "so no observable is created from it: %.200r", field_name, observed_value)
-                observed_value = []
     else:
         # otherwise we interpolate the value from the event; strict mode means
         # a missing field rejects the whole template entry (no observable created)

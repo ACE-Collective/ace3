@@ -3,7 +3,7 @@ import logging
 import pytest
 from pydantic import ValidationError
 
-from saq.constants import F_COMMAND_LINE, F_FILE, F_FILE_LOCATION, F_HOSTNAME, F_IP, F_USER, SUMMARY_DETAIL_FORMAT_JINJA
+from saq.constants import F_FILE, F_FILE_LOCATION, F_HOSTNAME, F_IP, F_USER, SUMMARY_DETAIL_FORMAT_JINJA
 from saq.observables.mapping import (
     ObservableMapping,
     RelationshipMapping,
@@ -117,125 +117,6 @@ def test_interpret_event_value_limit_caps_list_valued_field():
     event = {"ips": ["1.1.1.1", "2.2.2.2", "3.3.3.3"]}
     result = interpret_event_value(mapping, event)
     assert result == ["1.1.1.1", "2.2.2.2"]
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("encoded, expected", [
-    ('["10.0.0.1","10.0.0.2"]', ["10.0.0.1", "10.0.0.2"]),
-    (r'["cat <<EOF\nhello\nEOF","id"]', ["cat <<EOF\nhello\nEOF", "id"]),
-    ('["Mozilla/5.0 (KHTML, like Gecko)","curl/8.0"]', ["Mozilla/5.0 (KHTML, like Gecko)", "curl/8.0"]),
-    (r'["echo \"a\",\"b\"","id"]', ['echo "a","b"', "id"]),
-    (r'["C:\\Windows\\new.exe","id"]', ["C:\\Windows\\new.exe", "id"]),
-    ('["café 日本","id"]', ["café 日本", "id"]),
-    # values that are JSON themselves stay text
-    (r'["[\"a\",\"b\"]","{\"k\": 1}","null"]', ['["a","b"]', '{"k": 1}', "null"]),
-], ids=["plain", "newline", "comma", "quote", "backslash", "non-ascii", "json-like"])
-def test_interpret_event_value_json_list_keeps_each_value_whole(encoded, expected):
-    """Each item of the JSON array is one value, whatever characters it contains."""
-    mapping = ObservableMapping(field="values", type=F_COMMAND_LINE, field_format="json_list")
-
-    assert interpret_event_value(mapping, {"values": encoded}) == expected
-
-
-@pytest.mark.unit
-def test_interpret_event_value_without_field_format_keeps_json_text():
-    """A field that happens to look like a JSON array is not decoded unless the mapping says so."""
-    mapping = ObservableMapping(field="values", type=F_COMMAND_LINE)
-
-    assert interpret_event_value(mapping, {"values": '["a","b"]'}) == ['["a","b"]']
-
-
-@pytest.mark.unit
-def test_interpret_event_value_json_list_keeps_the_text_of_unquoted_values():
-    """A number or boolean the query wrote without quotes maps as it was written."""
-    mapping = ObservableMapping(field="values", type=F_COMMAND_LINE, field_format="json_list")
-    event = {"values": "[1.50,1e5,12345678901234567890123,-0,true,false]"}
-
-    assert interpret_event_value(mapping, event) == [
-        "1.50", "1e5", "12345678901234567890123", "-0", "true", "false"]
-
-
-@pytest.mark.unit
-def test_interpret_event_value_json_list_skips_items_without_a_value():
-    """Null, blank, object and array items are not values, and do not count toward limit."""
-    mapping = ObservableMapping(field="values", type=F_COMMAND_LINE, field_format="json_list", limit=2)
-    event = {"values": '[{},null,"","  ",{"k":"v"},["x"],"a","b","c"]'}
-
-    assert interpret_event_value(mapping, event) == ["a", "b"]
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("encoded", ["[]", "[{}]"])
-def test_extract_observables_json_list_without_values_maps_nothing(encoded, caplog):
-    """An array with nothing in it is a normal result, not an error."""
-    mappings = [ObservableMapping(field="ips", type=F_IP, field_format="json_list")]
-
-    extracted, _, _ = extract_observables_from_event({"ips": encoded}, mappings)
-
-    assert extracted == []
-    assert _error_records(caplog) == []
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("value", [
-    '["10.0.0.1","10.0.0',
-    "10.0.0.1",
-    '{"ip":"10.0.0.1"}',
-    '"10.0.0.1"',
-    "[" * 200_000,
-    ["10.0.0.1"],
-], ids=["truncated", "plain", "object", "string", "too-deep", "real-list"])
-def test_extract_observables_json_list_not_an_array_logs_and_maps_nothing(value, caplog):
-    """A field that is not a JSON array is never mapped as raw text, and the other mappings of
-    the event still are."""
-    mappings = [
-        ObservableMapping(field="caller_ips", type=F_IP, field_format="json_list"),
-        ObservableMapping(field="host", type=F_HOSTNAME),
-    ]
-
-    extracted, _, _ = extract_observables_from_event({"caller_ips": value, "host": "workstation"}, mappings)
-
-    assert [e.observable.value for e in extracted] == ["workstation"]
-    errors = _error_records(caplog)
-    assert len(errors) == 1
-    assert "caller_ips" in errors[0].getMessage()
-
-
-@pytest.mark.unit
-def test_extract_observables_json_list_errors_of_one_field_are_one_cause(caplog):
-    """A query that breaks every event gets one error report, not one per event: reports are
-    throttled by the exception's text, so it must not depend on where the text broke."""
-    mappings = [ObservableMapping(field="caller_ips", type=F_IP, field_format="json_list")]
-
-    for value in ['["10.0.0.1","10.0.0', '["10.0.0.1"', "10.0.0.1", '{"ip":"10.0.0.1"}']:
-        extract_observables_from_event({"caller_ips": value}, mappings)
-
-    errors = _error_records(caplog)
-    assert len(errors) == 4
-    assert len({(r.pathname, r.lineno, r.exc_info[0], str(r.exc_info[1])) for r in errors}) == 1
-
-
-@pytest.mark.unit
-def test_json_list_field_format_rejects_a_value_template():
-    """A value template reads the event itself, so the field's format would be silently unused."""
-    with pytest.raises(ValidationError, match="field_format"):
-        ObservableMapping(field="ips", type=F_IP, value="{{ ips }}", field_format="json_list")
-
-
-@pytest.mark.unit
-def test_extract_observables_json_list_applies_the_mapping_to_each_item():
-    """Every item goes through ignored_values and gets the mapping's tags, in any field."""
-    mappings = [ObservableMapping(
-        fields=["src_ips", "dst_ips"], fields_mode="any", type=F_IP, field_format="json_list",
-        ignored_values=[r"127\..*"], tags=["caller"],
-    )]
-    event = {"src_ips": '["10.0.0.1","127.0.0.1","10.0.0.2"]', "dst_ips": '["10.0.0.3"]'}
-
-    extracted, _, _ = extract_observables_from_event(event, mappings)
-
-    assert [(e.matched_field, e.observable.value) for e in extracted] == [
-        ("src_ips", "10.0.0.1"), ("src_ips", "10.0.0.2"), ("dst_ips", "10.0.0.3")]
-    assert all(e.observable.has_tag("caller") for e in extracted)
 
 
 @pytest.mark.unit

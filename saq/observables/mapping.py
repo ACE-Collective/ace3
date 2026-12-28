@@ -18,10 +18,6 @@ class FieldsMode(str, Enum):
     ALL = "all"
 
 
-class FieldFormat(str, Enum):
-    JSON_LIST = "json_list"
-
-
 def compile_ignored_value_patterns(patterns: list[str]) -> list[re.Pattern]:
     """Compile a list of regex pattern strings into compiled re.Pattern objects."""
     compiled = []
@@ -147,11 +143,6 @@ class ObservableMapping(BaseObservableMapping):
         default=FIELD_LOOKUP_TYPE_KEY,
         description="The type of lookup to perform for the fields."
     )
-    field_format: Optional[FieldFormat] = Field(
-        default=None,
-        description="How the text of the field encodes its values. 'json_list' means the field is a "
-                    "JSON array in a string, and maps one observable per item. None maps the field as it is."
-    )
     value: Optional[str] = Field(
         default=None,
         description="OPTIONAL value to use for the observable (Jinja2 template with {{ field }} syntax)"
@@ -189,13 +180,6 @@ class ObservableMapping(BaseObservableMapping):
         """Validate that fields_mode=ANY cannot be used with a custom value template."""
         if self.fields_mode == FieldsMode.ANY and self.value is not None:
             raise ValueError("fields_mode='any' cannot be used with a custom 'value' template")
-        return self
-
-    @model_validator(mode='after')
-    def validate_field_format_without_value(self):
-        """A value template reads the event itself, so field_format would have no effect on it."""
-        if self.field_format is not None and self.value is not None:
-            raise ValueError("field_format cannot be used with a custom 'value' template")
         return self
 
     @model_validator(mode='after')
