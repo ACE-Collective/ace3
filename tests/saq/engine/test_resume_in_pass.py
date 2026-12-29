@@ -27,7 +27,11 @@ from saq.engine.executor import AnalysisExecutor
 from saq.engine.tracking import NullTrackingWriter
 from saq.engine.workload_manager.database import DatabaseWorkloadManager
 from saq.engine.workload_manager.memory import MemoryWorkloadManager
-from saq.modules.test import KEY_ABANDONED, DelayedAnalysisTestAnalysis, DelayedAnalysisTestModule
+from saq.modules.test import (
+    KEY_ABANDONED,
+    DelayedAnalysisTestAnalysis,
+    DelayedAnalysisTestModule,
+)
 from saq.util.uuid import get_storage_dir
 from tests.saq.helpers import (
     create_root_analysis,
@@ -188,16 +192,15 @@ def test_a_module_that_delays_again_is_not_resumed_early_by_the_request_the_pass
 
 @pytest.mark.integration
 def test_the_tree_is_saved_before_the_request_is_deleted(monkeypatch):
-    delete_requests = DatabaseWorkloadManager.delete_delayed_analysis_requests
+    delete_request = DatabaseWorkloadManager.delete_delayed_analysis_request
 
-    def check_disk(self, requests):
-        (request,) = requests
+    def check_disk(self, request):
         analysis = load_root(request.storage_dir).get_observable(request.observable_uuid).get_analysis(
             DelayedAnalysisTestAnalysis)
         logging.info(f"on disk completed={analysis.completed} delayed={analysis.delayed}")
-        return delete_requests(self, requests)
+        return delete_request(self, request)
 
-    monkeypatch.setattr(DatabaseWorkloadManager, "delete_delayed_analysis_requests", check_disk)
+    monkeypatch.setattr(DatabaseWorkloadManager, "delete_delayed_analysis_request", check_disk)
     # the only thing that can have saved the tree is the resume
     get_config().global_settings.root_save_frequency = None
     root = _create_root(DUE_AT_ONCE)
@@ -205,6 +208,38 @@ def test_the_tree_is_saved_before_the_request_is_deleted(monkeypatch):
     _run_engine()
 
     assert log_count("on disk completed=True delayed=False") == 1
+
+
+@pytest.mark.integration
+def test_what_a_resume_answered_is_on_disk_before_the_next_one_runs(monkeypatch):
+    # a module that hangs gets its worker killed, and a module that took its result from the remote side
+    # cannot always take it twice
+    continue_analysis = DelayedAnalysisTestModule.continue_analysis
+
+    def look_at_disk(self, observable, analysis):
+        root = load_root(self.get_root().storage_dir)
+        completed = [o.value for o in root.observables if o.get_analysis(DelayedAnalysisTestAnalysis).completed]
+        logging.info(f"on disk for {observable.value}: completed={sorted(completed)} rows={_requests(root).count()}")
+        return continue_analysis(self, observable, analysis)
+
+    monkeypatch.setattr(DelayedAnalysisTestModule, "continue_analysis", look_at_disk)
+    # the only thing that can have saved the tree is the resume
+    get_config().global_settings.root_save_frequency = None
+    values = ["5:00|10:00", "6:00|10:00", "7:00|10:00"]
+    root = _create_root(*values)
+    root.schedule()
+    _run_engine()
+    assert make_delayed_analysis_due(root.uuid) == 3
+    _run_engine()
+
+    # the first is what the pass was queued for: its row is deleted with the work item, and the save after
+    # the second has its answer too
+    assert [r.getMessage() for r in search_log("on disk for")] == [
+        f"on disk for {values[0]}: completed=[] rows=3",
+        f"on disk for {values[1]}: completed=[] rows=3",
+        f"on disk for {values[2]}: completed={values[:2]} rows=2",
+    ]
+    assert all(_analysis(root, value).completed for value in values)
 
 
 @pytest.mark.integration
@@ -269,8 +304,8 @@ class _Requests:
         self.checks += 1
         return list(self.requests)
 
-    def delete_delayed_analysis_requests(self, requests):
-        self.deleted.extend(requests)
+    def delete_delayed_analysis_request(self, request):
+        self.deleted.append(request)
 
 
 @pytest.fixture
@@ -488,13 +523,13 @@ def test_a_failed_lookup_leaves_the_resume_to_a_pass_of_its_own(monkeypatch, cap
 
 @pytest.mark.integration
 def test_a_request_that_could_not_be_deleted_is_not_continued_twice(monkeypatch, caplog):
-    monkeypatch.setattr(DatabaseWorkloadManager, "delete_delayed_analysis_requests", _fail)
+    monkeypatch.setattr(DatabaseWorkloadManager, "delete_delayed_analysis_request", _fail)
     root = _create_root(DUE_AT_ONCE)
     root.schedule()
     _run_engine(execution_mode=EngineExecutionMode.UNTIL_COMPLETE)
 
     error = the_error_with_traceback(caplog, root_uuid=root.uuid)
-    assert "unable to delete the resumed delayed analysis requests of" in error.getMessage()
+    assert "unable to delete the resumed delayed analysis request" in error.getMessage()
     analysis = _analysis(root, DUE_AT_ONCE)
     assert analysis.completed
     assert analysis.request_count == 2
@@ -605,7 +640,7 @@ def test_only_the_due_requests_of_the_root_are_returned_and_deleted(manager_clas
     assert [r.observable_uuid for r in due] == [first.uuid, second.uuid]
     assert {(r.uuid, r.analysis_module_str, r.storage_dir) for r in due} == {(root.uuid, MODULE, root.storage_dir)}
 
-    manager.delete_delayed_analysis_requests(due[:1])
+    manager.delete_delayed_analysis_request(due[0])
     assert [r.observable_uuid for r in manager.get_due_delayed_analysis_requests(root)] == [second.uuid]
     assert len(manager.get_due_delayed_analysis_requests(other_root)) == 1
     assert manager.delayed_analysis_queue_size == 3

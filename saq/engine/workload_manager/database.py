@@ -540,14 +540,14 @@ ORDER BY
                 for _id, uuid, observable_uuid, analysis_module, delayed_until, storage_dir in c
             ]
 
-    def delete_delayed_analysis_requests(self, requests: list[DelayedAnalysisRequest]) -> None:
-        """Deletes the given delayed analysis requests. Unlike clear_work_target, the lock is kept."""
+    def delete_delayed_analysis_request(self, request: DelayedAnalysisRequest) -> None:
+        """Deletes the given delayed analysis request. Unlike clear_work_target, the lock is kept."""
         with get_db_connection() as db:
             execute_with_retry(
                 db,
                 db.cursor(),
-                "DELETE FROM delayed_analysis WHERE id IN ( {} )".format(",".join(["%s"] * len(requests))),
-                tuple(request.database_id for request in requests),
+                "DELETE FROM delayed_analysis WHERE id = %s",
+                (request.database_id,),
                 commit=True,
             )
 

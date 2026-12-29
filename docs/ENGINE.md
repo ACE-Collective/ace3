@@ -910,9 +910,11 @@ the pass's cumulative budget. What bounds it:
 - **Cost.** It looks at most once a second (`DUE_ANALYSIS_CHECK_FREQUENCY`; `delayed_until` holds
   whole seconds), and queries the database, by the index on `uuid`, only when the tree has a
   delayed analysis.
-- **Order on disk.** After each round of resumes the root is saved, whatever the mode's
-  `root_save_frequency`, and only then are the rows of that round deleted. A worker that dies in
-  between resumes an analysis twice; the other order would leave one delayed with no row.
+- **Order on disk.** After each resume the root is saved, whatever the mode's
+  `root_save_frequency`, then the request's row is deleted, and only then is the next request
+  resumed. So a module that hangs, which gets the worker killed, loses nothing the resumes before it
+  answered. A worker that dies between the save and the delete resumes an analysis twice; the other
+  order would leave one delayed with no row.
 - **Repeats.** An analysis the pass already resumed is resumed again only while the stack has other
   work, and only while such repeats have taken less than half of the pass. So a module that delays
   by 0 seconds neither keeps the pass going nor starves the rest of the stack. Its row waits for a
@@ -1424,7 +1426,7 @@ JSON document to `data.json.tmp` and `shutil.move`s it into place. It is called:
   applies the analysis mode's `root_save_frequency` policy (§16.2, §19.7). Unset
   (every detection mode by default) writes nothing here; `0` writes every time;
   `N` writes at most once every `N` seconds;
-- after each round of delayed analyses the pass resumed itself (§10.2), whatever the policy;
+- after each delayed analysis the pass resumed itself (§10.2), whatever the policy;
 - once at the end of `_execute_analysis`, on success *and* on failure — this is
   the unconditional boundary write that makes the policy above safe to defer;
 - again in `_convert_to_alert`;

@@ -90,8 +90,8 @@ class WorkloadManagerInterface(ABC):
         pass
 
     @abstractmethod
-    def delete_delayed_analysis_requests(self, requests: list[DelayedAnalysisRequest]) -> None:
-        """Deletes the given delayed analysis requests. Unlike clear_work_target, the lock is kept."""
+    def delete_delayed_analysis_request(self, request: DelayedAnalysisRequest) -> None:
+        """Deletes the given delayed analysis request. Unlike clear_work_target, the lock is kept."""
         pass
 
     @abstractmethod

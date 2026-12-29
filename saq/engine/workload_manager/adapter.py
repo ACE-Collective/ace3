@@ -88,9 +88,9 @@ class WorkloadManagerAdapter(WorkloadManagerInterface):
         caller holds the lock on root."""
         return self._workload_manager.get_due_delayed_analysis_requests(root)
 
-    def delete_delayed_analysis_requests(self, requests: list[DelayedAnalysisRequest]) -> None:
-        """Deletes the given delayed analysis requests. Unlike clear_work_target, the lock is kept."""
-        return self._workload_manager.delete_delayed_analysis_requests(requests)
+    def delete_delayed_analysis_request(self, request: DelayedAnalysisRequest) -> None:
+        """Deletes the given delayed analysis request. Unlike clear_work_target, the lock is kept."""
+        return self._workload_manager.delete_delayed_analysis_request(request)
 
     def clear_delayed_analysis_requests(self, root):
         """Clear all delayed analysis requests for the given RootAnalysis object."""

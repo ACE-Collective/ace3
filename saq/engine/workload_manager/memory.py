@@ -324,10 +324,9 @@ class MemoryWorkloadManager(WorkloadManagerInterface):
             key=lambda r: r.next_analysis,
         )
 
-    def delete_delayed_analysis_requests(self, requests: list[DelayedAnalysisRequest]) -> None:
-        """Deletes the given delayed analysis requests. Unlike clear_work_target, the lock is kept."""
-        for request in requests:
-            self._delayed_analysis_items.pop(request.database_id, None)
+    def delete_delayed_analysis_request(self, request: DelayedAnalysisRequest) -> None:
+        """Deletes the given delayed analysis request. Unlike clear_work_target, the lock is kept."""
+        self._delayed_analysis_items.pop(request.database_id, None)
 
     def clear_delayed_analysis_requests(self, root):
         """Clear all delayed analysis requests for the given RootAnalysis object."""

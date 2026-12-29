@@ -275,9 +275,10 @@ is written there, change the tag to point at it.
   stays delayed. The completing cycle's cache capture depends on the before-snapshot seeing it delayed.
   See `saq/modules/base_module.py::AnalysisModule.analyze` and
   `saq/engine/executor.py::AnalysisExecutor._release_unanswered_resume`. [docs/ENGINE.md §10.2; #1368]
-- **A pass that resumes a delayed analysis of its own root saves the tree before it deletes the
-  row.** The other order leaves an analysis delayed with nothing to resume it when the worker dies
-  in between. See `saq/engine/executor.py::AnalysisExecutor._resume_due_analysis`.
+- **A pass that resumes a delayed analysis of its own root saves the tree, then deletes the row,
+  before it resumes the next one.** Deleting first leaves an analysis delayed with nothing to resume
+  it when the worker dies in between, and a later save loses what it answered when the next module
+  hangs. See `saq/engine/executor.py::AnalysisExecutor._resume_due_analysis`.
   [docs/ENGINE.md §10.2; #1450]
 - **A pass resumes the same analysis again only while its stack has other work, and for less than
   half of its time.** A module that delays by 0 seconds is always due. See

@@ -712,9 +712,7 @@ class AnalysisExecutor:
             )
             return False
 
-        answered = []
         resumed = False
-        repeated = False
         for request in due_requests:
             if context.cancel_analysis_flag:
                 break
@@ -727,7 +725,7 @@ class AnalysisExecutor:
             # nothing can resume a request that does not resolve (resolve() logged why), here or in
             # a pass of its own, which drops it too
             if not request.resolve(root, self.configuration_manager):
-                answered.append(request)
+                self._delete_due_request(root, request)
                 continue
 
             is_repeat = context.is_resumed(request.analysis)
@@ -739,35 +737,35 @@ class AnalysisExecutor:
 
             resume_start = time.monotonic()
             if self._resume_in_pass(context, request, start_time, total_analysis_time_seconds):
-                answered.append(request)
+                # before the next resume: if that one hangs, the worker is killed, and a module that
+                # took its result from the remote side cannot always take it twice. and in this order:
+                # a worker that dies between the two resumes an analysis twice, where the other order
+                # would leave one delayed on disk with no row to resume it
+                root.save()
+                context.last_root_save = datetime.now()
+                self._delete_due_request(root, request)
                 resumed = True
 
             if is_repeat:
-                repeated = True
                 context.repeat_resume_seconds += time.monotonic() - resume_start
 
-        if not answered:
-            return False
+        return resumed
 
-        # in this order: a worker that dies between the two resumes an analysis twice, where the
-        # other order would leave one delayed on disk with no row to resume it
-        save_start = time.monotonic()
-        root.save()
-        context.last_root_save = datetime.now()
-        if repeated:
-            context.repeat_resume_seconds += time.monotonic() - save_start
-
+    def _delete_due_request(self, root: RootAnalysis, request: DelayedAnalysisRequest):
+        """Deletes the row of a request the running pass is done with."""
         try:
-            self.workload_manager.delete_delayed_analysis_requests(answered)
+            self.workload_manager.delete_delayed_analysis_request(request)
         except Exception:
             # a request that stays queued is resumed once more: its module turns down an analysis it
             # has completed, and polls one it delayed again a second time
             logging.exception(
-                "unable to delete the resumed delayed analysis requests of %s", root,
-                extra={"root_uuid": root.uuid},
+                "unable to delete the resumed delayed analysis request %s", request,
+                extra={
+                    "root_uuid": root.uuid,
+                    "observable_uuid": request.observable_uuid,
+                    "module_name": request.analysis_module_str,
+                },
             )
-
-        return resumed
 
     def _resume_in_pass(
         self,
