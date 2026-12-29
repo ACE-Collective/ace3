@@ -3831,6 +3831,47 @@ def test_module_instance():
     assert analysis_instance_2.details == {'sql': 'SELECT * FROM thatonething'}
 
 @pytest.mark.integration
+def test_delayed_analysis_is_continued_at_the_automation_limit(root_analysis):
+    # the analysis being resumed is already on the root: continuing it adds nothing to the count
+    get_analysis_module_config('test_delayed_analysis').automation_limit = 1
+
+    observable = root_analysis.add_observable_by_spec(F_TEST, '0:00|0:10')
+    root_analysis.analysis_mode = "test_groups"
+    root_analysis.save()
+    root_analysis.schedule()
+
+    engine = Engine()
+    engine.configuration_manager.enable_module('test_delayed_analysis')
+    engine.start_single_threaded(execution_mode=EngineExecutionMode.UNTIL_COMPLETE)
+
+    root_analysis = load_root(get_storage_dir(root_analysis.uuid))
+    analysis = root_analysis.get_observable(observable.uuid).get_and_load_analysis(DelayedAnalysisTestAnalysis)
+    assert analysis.delayed_request
+    assert analysis.request_count == 2
+    assert analysis.completed
+    assert log_count("was not continued") == 0
+
+@pytest.mark.integration
+def test_delayed_analysis_at_the_automation_limit_refuses_a_new_observable(root_analysis):
+    get_analysis_module_config('test_delayed_analysis').automation_limit = 1
+
+    root_analysis.add_observable_by_spec(F_TEST, '0:00|0:10')
+    root_analysis.add_observable_by_spec(F_TEST, '0:00|0:20')
+    root_analysis.analysis_mode = "test_groups"
+    root_analysis.save()
+    root_analysis.schedule()
+
+    engine = Engine()
+    engine.configuration_manager.enable_module('test_delayed_analysis')
+    engine.start_single_threaded(execution_mode=EngineExecutionMode.UNTIL_COMPLETE)
+
+    root_analysis = load_root(get_storage_dir(root_analysis.uuid))
+    (analysis,) = root_analysis.get_analysis_by_type(DelayedAnalysisTestAnalysis)
+    analysis.load_details()
+    assert analysis.request_count == 2
+    assert analysis.completed
+
+@pytest.mark.integration
 def test_automation_limit():
 
     get_analysis_module_config('generic_test').automation_limit = 1

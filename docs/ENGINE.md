@@ -735,7 +735,9 @@ most "why didn't my module run?" answers live:
 `False` sentinel, and the `allow_reanalysis_on_failure` retry path that accepts a
 failed analysis without touching it; gate 4 has already turned away one this work item
 does not retry, see §12) → `file_size_limit` → cooldown bookkeeping → `automation_limit`
-(bypassed by `DIRECTIVE_IGNORE_AUTOMATION_LIMITS`) → `should_analyze()`.
+(which counts neither a failed analysis being retried nor the observable's own delayed
+analysis, since neither call adds one; bypassed by `DIRECTIVE_IGNORE_AUTOMATION_LIMITS`) →
+`should_analyze()`.
 
 `custom_requirement` is deliberately **not** in `accepts()`. It runs at gate 7
 so it can inspect the results of the module's declared dependencies and can raise
