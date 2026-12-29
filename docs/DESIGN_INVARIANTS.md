@@ -271,15 +271,19 @@ is written there, change the tag to point at it.
 - **A resumed analysis stays delayed until its module has answered.** If the work item that
   resumed it, or the pass itself (cancel, timeout, error), ends without calling its module on
   it, the executor unmarks it, because its row is deleted when the pass ends, however it ends.
-  The exception is a resume inside a running pass that is cancelled first: its row stays, so it
-  stays delayed. The completing cycle's cache capture depends on the before-snapshot seeing it delayed.
+  The exception is a resume inside a running pass that is cancelled before the module answered: its
+  row stays, so it stays delayed. The completing cycle's cache capture depends on the before-snapshot seeing it delayed.
   See `saq/modules/base_module.py::AnalysisModule.analyze` and
   `saq/engine/executor.py::AnalysisExecutor._release_unanswered_resume`. [docs/ENGINE.md §10.2; #1368]
 - **A pass that resumes a delayed analysis of its own root saves the tree before it calls the module,
-  and after it, and only then deletes the row.** A module that hangs gets the worker killed, and with it
-  goes what is not on disk. Deleting first leaves an analysis delayed with nothing to resume
-  it when the worker dies in between. See `saq/engine/executor.py::AnalysisExecutor._resume_due_analysis`.
-  [docs/ENGINE.md §10.2; #1450]
+  and after it.** A module that hangs gets the worker killed, and with it goes what is not on disk. See
+  `saq/engine/executor.py::AnalysisExecutor._resume_due_analysis`. [docs/ENGINE.md §10.2; #1450]
+- **The rows of the delayed analyses a pass resumed are deleted when the pass ends, and not if it was
+  cancelled.** What an answer added waits on the work stack, which a cancel or a dead worker loses, and the
+  row is what brings the work item that analyzes it. Deleted earlier, a shutdown in between loses the
+  alert. Only a row whose module delayed the analysis again goes right after the save, because the new row
+  does the same, and the old one would resume the analysis early. See
+  `saq/engine/executor.py::AnalysisExecutor.execute`. [docs/ENGINE.md §10.2; #1450]
 - **A pass resumes the same analysis again only while its stack has other work, and for less than
   half of its time.** A module that delays by 0 seconds is always due. See
   `saq/engine/executor.py::AnalysisExecutor._resume_due_analysis`. [docs/ENGINE.md §10.2; #1450]
@@ -345,9 +349,10 @@ is written there, change the tag to point at it.
   `saq/engine/analysis_orchestrator.py::AnalysisOrchestrator._execute_analysis`.
   [docs/ENGINE_DESIGN_NOTES.md §19.7]
 - **A save in the middle of a pass goes through `_save_running_pass`, which marks the tree on disk
-  as unfinished.** The work stack is not saved, so the work item that takes over from a dead worker has
-  to know that it must look at every observable. An unmarked save drops what was still on the stack.
-  See `saq/engine/executor.py::AnalysisExecutor._save_running_pass`. [docs/ENGINE.md §12.6; #1450]
+  as unfinished, and a cancelled pass marks its last save too.** The work stack is not saved, so the work
+  item that takes over has to know that it must look at every observable. An unmarked save drops what was
+  still on the stack. See `saq/engine/executor.py::AnalysisExecutor._save_running_pass` and
+  `AnalysisExecutor.execute`. [docs/ENGINE.md §12.6; #1450]
 - **`set_analysis_failed` keys on `type:value`, not on the observable's uuid.** A crash can
   re-create the observable with a new uuid. See `saq/analysis/root.py::RootAnalysis.set_analysis_failed`.
   [docs/ENGINE_DESIGN_NOTES.md §19.7]

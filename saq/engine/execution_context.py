@@ -86,7 +86,7 @@ class EngineExecutionContext:
         self.last_root_save: datetime = datetime.now()
         self.final_analysis_mode: bool = False
         self.last_analyze_time_warning: Optional[datetime] = None
-        # (observable uuid, module path) of every failed analysis this work item retried
+        # (observable uuid, module path) of every failed analysis this work item retried, or leaves as it is
         self.retried_analysis: set[tuple[str, str]] = set()
         # the request whose analysis is being resumed, until its module has been called on it. the
         # analysis stays delayed until then, and is the one delayed analysis the executor still runs
@@ -95,8 +95,11 @@ class EngineExecutionContext:
         self.resumed_in_pass: set[str] = set()
         # time.monotonic() value before which the pass does not look for due delayed analysis again
         self.next_due_analysis_check: float = 0
-        # whether the worker that ran the last pass on this root died before the pass ended
-        self.takes_over_dead_pass: bool = False
+        # requests this pass has resumed or dropped, by database_id. their rows are deleted when the pass
+        # ends, and stay if it is cancelled
+        self.finished_requests: dict[int, DelayedAnalysisRequest] = {}
+        # whether the last pass on this root was cancelled, or its worker died, before the pass finished
+        self.takes_over_unfinished_pass: bool = False
         # how long this pass has spent resuming analysis it had already resumed
         self.repeat_resume_seconds: float = 0
 

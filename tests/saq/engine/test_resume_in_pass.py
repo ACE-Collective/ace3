@@ -196,7 +196,11 @@ def test_a_module_that_delays_again_is_not_resumed_early_by_the_request_the_pass
 
 
 @pytest.mark.integration
-def test_the_tree_is_saved_before_the_request_is_deleted(monkeypatch):
+@pytest.mark.parametrize("again, on_disk", [
+    (False, "completed=True delayed=False"),
+    (True, "completed=False delayed=True"),
+])
+def test_the_tree_is_saved_before_the_request_is_deleted(monkeypatch, again, on_disk):
     delete_request = DatabaseWorkloadManager.delete_delayed_analysis_request
 
     def check_disk(self, request):
@@ -206,13 +210,19 @@ def test_the_tree_is_saved_before_the_request_is_deleted(monkeypatch):
         return delete_request(self, request)
 
     monkeypatch.setattr(DatabaseWorkloadManager, "delete_delayed_analysis_request", check_disk)
+    if again:
+        monkeypatch.setattr(DelayedAnalysisTestModule, "continue_analysis",
+                            lambda self, observable, analysis: self.delay_analysis(observable, analysis, minutes=5))
+
     # the only thing that can have saved the tree is the resume
     get_config().global_settings.root_save_frequency = None
     root = _create_root(DUE_AT_ONCE)
     root.schedule()
     _run_engine()
 
-    assert log_count("on disk completed=True delayed=False") == 1
+    assert [r.getMessage() for r in search_log("on disk completed=")] == [f"on disk {on_disk}"]
+    # what is left is the row of the new delay
+    assert _requests(root).count() == (1 if again else 0)
 
 
 @pytest.mark.integration
@@ -237,13 +247,14 @@ def test_what_a_resume_answered_is_on_disk_before_the_next_one_runs(monkeypatch)
     assert make_delayed_analysis_due(root.uuid) == 3
     _run_engine()
 
-    # the first is what the pass was queued for: its row is deleted with the work item
+    # the rows are all still there: a cancel would leave them to bring the work item that takes over
     assert [r.getMessage() for r in search_log("on disk for")] == [
         f"on disk for {values[0]}: completed=[] rows=3",
         f"on disk for {values[1]}: completed={values[:1]} rows=3",
-        f"on disk for {values[2]}: completed={values[:2]} rows=2",
+        f"on disk for {values[2]}: completed={values[:2]} rows=3",
     ]
     assert all(_analysis(root, value).completed for value in values)
+    assert _requests(root).count() == 0
 
 
 @pytest.mark.integration
@@ -419,7 +430,7 @@ def test_an_analysis_is_resumed_again_only_while_the_rest_of_the_stack_gets_its_
 
 @pytest.mark.unit
 @pytest.mark.parametrize("second", ["repeat over its share", "cancelled first"])
-def test_only_the_answered_request_of_a_round_is_deleted(due_analysis, monkeypatch, second):
+def test_only_the_answered_request_of_a_round_is_finished(due_analysis, monkeypatch, second):
     # an analysis whose row is deleted without a resume stays delayed for good
     context = due_analysis.context
     observable = context.root.add_observable_by_spec(F_TEST, "0:00|2:00")
@@ -430,16 +441,22 @@ def test_only_the_answered_request_of_a_round_is_deleted(due_analysis, monkeypat
     due_analysis.requests.requests = (answered, DelayedAnalysisRequest(
         context.root.uuid, observable.uuid, MODULE, datetime.now(), context.root.storage_dir, database_id=2))
 
-    if second == "cancelled first":
-        # an analyst's disposition while the first one's module ran
-        monkeypatch.setattr(due_analysis.executor, "_resume_in_pass", lambda *args: context.cancel_analysis() or True)
-    else:
-        monkeypatch.setattr(due_analysis.executor, "_resume_in_pass", lambda *args: True)
+    def answer(context, request, *args):
+        request.analysis.delayed = False
+        if second == "cancelled first":
+            # an analyst's disposition while the first one's module ran
+            context.cancel_analysis()
+
+        return True
+
+    monkeypatch.setattr(due_analysis.executor, "_resume_in_pass", answer)
+    if second == "repeat over its share":
         context.resumed_in_pass.add(analysis.uuid)
         context.repeat_resume_seconds = 1000
 
     assert due_analysis.executor._resume_due_analysis(context, datetime.now(), 0)
-    assert due_analysis.requests.deleted == [answered]
+    assert list(context.finished_requests.values()) == [answered]
+    assert analysis.delayed
 
 
 @pytest.mark.unit
@@ -483,8 +500,11 @@ def test_a_due_request_whose_module_produced_nothing_is_dropped(due_analysis, ca
         context.root.uuid, observable.uuid, MODULE, datetime.now(), context.root.storage_dir, database_id=2)
     due_analysis.requests.requests = (request,)
 
-    assert not due_analysis.executor._resume_due_analysis(context, datetime.now(), 0)
-    assert due_analysis.requests.deleted == [request]
+    # once, however often the pass looks before it ends and the row is deleted
+    for _ in range(2):
+        assert not due_analysis.executor._resume_due_analysis(context, datetime.now(), 0)
+
+    assert list(context.finished_requests.values()) == [request]
     (record,) = logged_with(caplog, logging.INFO, observable_uuid=observable.uuid)
     assert record.getMessage() == f"dropping {request}: its module produced no analysis when it ran again"
 

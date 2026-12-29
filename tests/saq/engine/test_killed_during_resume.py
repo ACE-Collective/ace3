@@ -1,7 +1,7 @@
 # vim: sw=4:ts=4:et:cc=120
 #
-# a worker that dies while its pass resumes delayed analyses of its own root loses nothing that a resume
-# in a pass of its own would have kept (docs/ENGINE.md 10.2)
+# a worker that dies while its pass resumes delayed analyses of its own root, or a pass that is cancelled
+# after it did, loses nothing that a resume in a pass of its own would have kept (docs/ENGINE.md 10.2)
 #
 
 import os
@@ -111,7 +111,7 @@ def _assert_alert(root, *detections: str):
     assert log_count("unable to create alert") == 0
 
     root = load_root(get_storage_dir(root.uuid))
-    assert [d.description for d in root.all_detection_points] == list(detections)
+    assert sorted(d.description for d in root.all_detection_points) == sorted(detections)
     assert STATE_ANALYSIS_PASS_RUNNING not in root.state
     return root
 
@@ -217,3 +217,235 @@ def test_what_is_left_when_a_later_module_call_hangs_is_analyzed(start, root_sav
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(DelayedAnalysisTestModule, "execute_analysis", lambda self, o: _find(self, o, "in the other"))
         _assert_alert(root, "in the other")
+
+
+@pytest.fixture
+def lose_lock(monkeypatch):
+    """What the keepalive thread calls when the lock on the root is gone. A shutdown cancels the pass the same way."""
+    workers = []
+    execute = Worker.execute
+    monkeypatch.setattr(Worker, "execute", lambda self, work_item: workers.append(self) or execute(self, work_item))
+    return lambda: workers[-1]._handle_lock_lost()
+
+
+def _rows(root) -> int:
+    get_db().rollback()
+    return get_db().query(DelayedAnalysis).filter(DelayedAnalysis.uuid == root.uuid).count()
+
+
+@pytest.mark.integration
+def test_what_an_answer_added_before_a_first_pass_was_cancelled_is_analyzed(start, lose_lock):
+    executed, continued = [], []
+
+    def execute(self, observable):
+        executed.append(observable.value)
+        if len(executed) == 1:
+            return self.delay_analysis(observable, self.create_analysis(observable), seconds=0)
+
+        if observable.value == "new":
+            return _find(self, observable, "in new")
+
+        if len(executed) == 2:
+            lose_lock()
+
+        self.create_analysis(observable)
+        return AnalysisExecutionResult.COMPLETED
+
+    def resume(self, observable, analysis, earlier):
+        continued.append(observable.value)
+        analysis.add_observable_by_spec(F_TEST, "new")
+        return AnalysisExecutionResult.COMPLETED
+
+    root = start(execute, resume, "a", "b", "c")
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    assert len(continued) == 1
+    assert "new" not in executed
+    assert _rows(root) == 1
+
+    _assert_alert(root, "in new")
+    assert len(continued) == 1
+    # nor is anything else called again for what it already gave
+    assert sorted(executed) == ["a", "b", "c", "new"]
+
+
+@pytest.mark.integration
+def test_what_the_answers_added_before_a_resume_pass_was_cancelled_is_analyzed(start, lose_lock):
+    continued, cancelled = [], []
+
+    def execute(self, observable):
+        if not observable.value.startswith("new"):
+            return _delay(self, observable)
+
+        if not cancelled:
+            cancelled.append(observable.value)
+            lose_lock()
+            self.create_analysis(observable)
+            return AnalysisExecutionResult.COMPLETED
+
+        return _find(self, observable, "in new")
+
+    def resume(self, observable, analysis, earlier):
+        continued.append(observable.value)
+        analysis.add_observable_by_spec(F_TEST, f"new_{observable.value}")
+        return AnalysisExecutionResult.COMPLETED
+
+    root = start(execute, resume, "a", "b", "c")
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    assert make_delayed_analysis_due(root.uuid) == 3
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    # the row the pass was queued for is gone with its work item
+    assert _rows(root) == 2
+
+    _assert_alert(root, "in new", "in new")
+    assert sorted(continued) == ["a", "b", "c"]
+
+
+@pytest.mark.integration
+def test_what_a_cancelled_takeover_had_left_is_analyzed(start, lose_lock, tmp_path):
+    cancel = tmp_path / "cancel"
+
+    def execute(self, observable):
+        if not observable.value.startswith("new"):
+            return _delay(self, observable)
+
+        if cancel.exists():
+            cancel.unlink()
+            lose_lock()
+            self.create_analysis(observable)
+            return AnalysisExecutionResult.COMPLETED
+
+        return _find(self, observable, "in the other")
+
+    def resume(self, observable, analysis, earlier):
+        if earlier:
+            os._exit(KILLED)
+
+        for value in ("new_1", "new_2"):
+            analysis.add_observable_by_spec(F_TEST, value)
+
+        return AnalysisExecutionResult.COMPLETED
+
+    root = start(execute, resume, "a", "b")
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    assert make_delayed_analysis_due(root.uuid) == 2
+    _run_engine_until_killed()
+
+    cancel.touch()
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    assert not cancel.exists()
+    _assert_alert(root, "in the other")
+
+
+@pytest.mark.parametrize("cancelled_in", ["the resumed module", "the next module"])
+@pytest.mark.integration
+def test_an_analysis_delayed_again_before_the_pass_was_cancelled_is_not_resumed_early(start, lose_lock, cancelled_in):
+    executed, continued = [], []
+
+    def execute(self, observable):
+        executed.append(observable.value)
+        if len(executed) == 1:
+            return self.delay_analysis(observable, self.create_analysis(observable), seconds=0)
+
+        if len(executed) == 2 and cancelled_in == "the next module":
+            lose_lock()
+
+        return _find(self, observable, f"in {observable.value}")
+
+    def resume(self, observable, analysis, earlier):
+        continued.append(observable.value)
+        if earlier:
+            return AnalysisExecutionResult.COMPLETED
+
+        if cancelled_in == "the resumed module":
+            lose_lock()
+
+        # what is still running on the remote side
+        analysis.add_observable_by_spec(F_TEST, "new")
+        return self.delay_analysis(observable, analysis, minutes=5)
+
+    root = start(execute, resume, "a", "b")
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    assert len(continued) == 1
+
+    # the row of the delay it asked for last is the one that is left, and nothing is due yet
+    assert _rows(root) == 1
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    assert len(continued) == 1
+
+    assert make_delayed_analysis_due(root.uuid) == 1
+    other = "b" if continued == ["a"] else "a"
+    _assert_alert(root, f"in {other}", "in new")
+    assert len(continued) == 2
+
+
+@pytest.mark.integration
+def test_a_module_the_cancel_stopped_before_it_answered_is_continued(start, lose_lock):
+    calls = []
+
+    def execute(self, observable):
+        calls.append(f"execute {observable.value}")
+        return _delay(self, observable)
+
+    def resume(self, observable, analysis, earlier):
+        calls.append(f"continue {observable.value}")
+        if earlier == 1:
+            lose_lock()
+            assert self.should_stop()
+            return AnalysisExecutionResult.INCOMPLETE
+
+        observable.add_detection_point(f"in {observable.value}")
+        return AnalysisExecutionResult.COMPLETED
+
+    root = start(execute, resume, "a", "b", "c")
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    assert make_delayed_analysis_due(root.uuid) == 3
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    stopped = calls[-1].split()[1]
+    assert load_root(get_storage_dir(root.uuid)).get_observable_by_spec(F_TEST, stopped).get_analysis(
+        DelayedAnalysisTestAnalysis).delayed
+
+    _assert_alert(root, "in a", "in b", "in c")
+    # started once each, and continued once more only where it was stopped
+    assert sorted(calls) == sorted(
+        [f"{call} {value}" for call in ("execute", "continue") for value in "abc"] + [f"continue {stopped}"])
+
+
+@pytest.mark.integration
+def test_an_answer_that_is_a_failure_is_not_asked_for_again(start, lose_lock, monkeypatch):
+    # the work item that takes over has no reason to start over what failed, remote calls included
+    monkeypatch.setattr(DelayedAnalysisTestModule, "allow_reanalysis_on_failure", True)
+    executed = []
+
+    def execute(self, observable):
+        executed.append(observable.value)
+        if observable.value != "new":
+            return _delay(self, observable)
+
+        if executed.count("new") == 1:
+            lose_lock()
+            # not analyzed yet, so that the root still has something to find
+            return AnalysisExecutionResult.INCOMPLETE
+
+        return _find(self, observable, "in new")
+
+    def resume(self, observable, analysis, earlier):
+        if not earlier:
+            analysis.add_observable_by_spec(F_TEST, "new")
+            return AnalysisExecutionResult.COMPLETED
+
+        observable.add_detection_point("before it failed")
+        analysis.error = "the host is offline"
+        return AnalysisExecutionResult.COMPLETED
+
+    root = start(execute, resume, "a", "b", "c")
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    assert make_delayed_analysis_due(root.uuid) == 3
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    # whichever of the two comes due first takes over, and the other failure is on its stack
+    assert _rows(root) == 2
+    # a retry would delay again, for longer than this test waits
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    assert sorted(executed) == ["a", "b", "c", "new", "new"]
+    root = _assert_alert(root, "before it failed", "before it failed", "in new")
+    assert sorted(str(o.get_analysis(DelayedAnalysisTestAnalysis).error) for o in root.observables if o.value != "new") == [
+        "None", "the host is offline", "the host is offline"]
