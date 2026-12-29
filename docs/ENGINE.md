@@ -567,8 +567,9 @@ Everything below is `saq/engine/executor.py::AnalysisExecutor`.
    produced while analyzing this root also lands next to the root;
 5. seed `root.state["total_analysis_time_seconds"]` and
    `root.state["analysis_start_time"]` — reset for a `RootAnalysis` work item,
-   carried forward for a delayed-analysis resumption, so the cumulative budget
-   spans one logical analysis run (§19.6);
+   carried forward for a delayed-analysis resumption that does not take over from
+   an unfinished pass (§12.6), so the cumulative budget spans one logical analysis
+   run (§19.6);
 6. `_execute_recursive_analysis()`;
 7. if `not root.delayed` → `_execute_post_analysis()`;
 8. on `AnalysisTimeoutError`, still run `_execute_post_analysis()` before
@@ -1017,7 +1018,10 @@ The two cumulative limits measure `root.state["total_analysis_time_seconds"]`:
 this pass plus every earlier pass of the same logical analysis run — the initial
 `RootAnalysis` work item and the delayed-analysis resumptions that follow it. A
 new root work item (mode transition, disposition pass, analyst-requested
-analysis) starts the budget over. See §19.6.
+analysis) starts the budget over. So does a delayed request that takes over from
+an unfinished pass (§12.6), because it analyzes the whole tree, and a timeout would
+drop every analysis that is still delayed. Each takeover has the full limit, and
+nothing limits the total over repeated cancels or worker deaths. See §19.6.
 
 A module that runs a long, bounded step (a subprocess with a timeout) asks how
 much of this budget its current call has left with `self.time_left()`: the

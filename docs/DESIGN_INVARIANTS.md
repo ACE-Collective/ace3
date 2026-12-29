@@ -361,8 +361,10 @@ is written there, change the tag to point at it.
   failed when it resumed it. See
   `saq/engine/executor.py::AnalysisExecutor._retry_used_up`. [docs/ENGINE.md §12.4]
 - **The cumulative time budget resets for each new work item and carries over only to a
-  delayed resumption.** See `saq/engine/executor.py::AnalysisExecutor.execute`.
-  [docs/ENGINE_DESIGN_NOTES.md §19.6]
+  delayed resumption, unless that one takes over from an unfinished pass.** A takeover analyzes the
+  whole tree. On what the unfinished pass left of the budget it could time out, which drops every
+  analysis that is still delayed. See `saq/engine/executor.py::AnalysisExecutor.execute`.
+  [docs/ENGINE.md §12.1, docs/ENGINE_DESIGN_NOTES.md §19.6; #1450]
 - **The work stack holds only `WorkTarget` and `Observable`, but `work_stack_buffer` stays
   mixed.** See `saq/engine/work_stack.py::WorkStack.append`.
   [docs/ENGINE_DESIGN_NOTES.md §19.13]

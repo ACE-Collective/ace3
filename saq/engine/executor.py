@@ -283,6 +283,13 @@ class AnalysisExecutor:
         logging.getLogger().addHandler(logging_handler)
 
         try:
+            context.takes_over_unfinished_pass = context.root.state.pop(STATE_ANALYSIS_PASS_RUNNING, False)
+            if context.takes_over_unfinished_pass:
+                logging.info(
+                    "the last pass on %s did not finish: analyzing every observable again", context.root,
+                    extra={"root_uuid": context.root.uuid},
+                )
+
             # we keep track of the total amount of time we've spent analyzing this root (in
             # seconds) -- this is the baseline the cumulative warning/fail timeouts measure
             # against. the budget covers one logical analysis run: a RootAnalysis work item
@@ -290,8 +297,10 @@ class AnalysisExecutor:
             # analysis) starts a fresh budget, while a delayed analysis resumption continues
             # the budget the pass that requested the delay started. without the reset a
             # long lived alert would eventually accumulate past the fail time and every
-            # later pass would abort at the first module
-            if context.is_delayed_analysis:
+            # later pass would abort at the first module. a resumption that takes over from an
+            # unfinished pass has the whole tree to analyze, so it starts a fresh budget too: a
+            # timeout would drop every analysis that is still delayed
+            if context.is_delayed_analysis and not context.takes_over_unfinished_pass:
                 # setdefault rather than a plain read: a root saved before this key existed
                 # can still be resumed
                 context.root.state.setdefault(STATE_TOTAL_ANALYSIS_TIME_SECONDS, 0)
@@ -300,13 +309,6 @@ class AnalysisExecutor:
             else:
                 context.root.state[STATE_TOTAL_ANALYSIS_TIME_SECONDS] = 0
                 context.root.state[STATE_ANALYSIS_START_TIME] = local_time()
-
-            context.takes_over_unfinished_pass = context.root.state.pop(STATE_ANALYSIS_PASS_RUNNING, False)
-            if context.takes_over_unfinished_pass:
-                logging.info(
-                    "the last pass on %s did not finish: analyzing every observable again", context.root,
-                    extra={"root_uuid": context.root.uuid},
-                )
 
             # the delayed analysis this pass resumes stays delayed until its module is called on it
             context.resuming_request = context.delayed_analysis_request

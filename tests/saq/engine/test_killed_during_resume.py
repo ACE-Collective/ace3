@@ -11,7 +11,12 @@ import pytest
 
 from saq.analysis.root import load_root
 from saq.configuration.config import get_config
-from saq.constants import F_TEST, STATE_ANALYSIS_PASS_RUNNING, AnalysisExecutionResult
+from saq.constants import (
+    F_TEST,
+    STATE_ANALYSIS_PASS_RUNNING,
+    STATE_TOTAL_ANALYSIS_TIME_SECONDS,
+    AnalysisExecutionResult,
+)
 from saq.database.model import Alert, DelayedAnalysis
 from saq.database.pool import get_db
 from saq.engine.configuration_manager import ConfigurationManager
@@ -298,6 +303,64 @@ def test_what_the_answers_added_before_a_resume_pass_was_cancelled_is_analyzed(s
 
     _assert_alert(root, "in new", "in new")
     assert sorted(continued) == ["a", "b", "c"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("ended_by, found", [
+    ("a cancel", ["in c", "in new", "in new"]),
+    # the module that hung is not called again
+    ("a worker death", ["in c", "in new"]),
+])
+def test_the_time_an_unfinished_pass_used_does_not_abandon_what_is_still_delayed(
+        start, lose_lock, tmp_path, ended_by, found):
+    ended = tmp_path / "ended"
+
+    def execute(self, observable):
+        if observable.value == "c":
+            # still running on the remote side when the others are due
+            return self.delay_analysis(observable, self.create_analysis(observable), hours=36)
+
+        if not observable.value.startswith("new"):
+            return _delay(self, observable)
+
+        if ended.exists():
+            return _find(self, observable, "in new")
+
+        ended.touch()
+        if ended_by == "a worker death":
+            os._exit(KILLED)
+
+        # like a module that stops when should_stop() says so
+        lose_lock()
+        return AnalysisExecutionResult.INCOMPLETE
+
+    def resume(self, observable, analysis, earlier):
+        if observable.value == "c":
+            observable.add_detection_point("in c")
+        elif not earlier:
+            for value in ("new_1", "new_2"):
+                analysis.add_observable_by_spec(F_TEST, value)
+
+        return AnalysisExecutionResult.COMPLETED
+
+    root = start(execute, resume, "a", "b", "c")
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    assert make_delayed_analysis_due(root.uuid) == 3
+    if ended_by == "a worker death":
+        _run_engine_until_killed()
+    else:
+        _run_engine(EngineExecutionMode.SINGLE_SHOT)
+
+    saved = load_root(get_storage_dir(root.uuid))
+    assert saved.state[STATE_ANALYSIS_PASS_RUNNING]
+    saved.state[STATE_TOTAL_ANALYSIS_TIME_SECONDS] = get_config().global_settings.maximum_cumulative_analysis_fail_time
+    saved.save()
+
+    # the takeover, which has the rest of the tree to analyze
+    _run_engine(EngineExecutionMode.SINGLE_SHOT)
+    assert log_count("ACE took too long to analyze") == 0
+    assert make_delayed_analysis_due(root.uuid) == 1
+    _assert_alert(root, *found)
 
 
 @pytest.mark.integration
