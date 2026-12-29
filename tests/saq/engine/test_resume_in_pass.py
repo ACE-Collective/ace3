@@ -6,6 +6,7 @@
 
 import logging
 from datetime import datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -31,6 +32,10 @@ from saq.modules.test import (
     KEY_ABANDONED,
     DelayedAnalysisTestAnalysis,
     DelayedAnalysisTestModule,
+    WaitAnalysis_A,
+    WaitAnalysis_B,
+    WaitAnalyzerModule_A,
+    WaitAnalyzerModule_B,
 )
 from saq.util.uuid import get_storage_dir
 from tests.saq.helpers import (
@@ -268,6 +273,68 @@ def test_a_second_resume_in_the_pass_sees_what_the_first_one_changed(monkeypatch
     assert analysis.request_count == 3
 
 
+def _wait_on_b(monkeypatch, **methods):
+    """Runs one pass with test_wait_a and test_wait_b on one observable, whose methods are given as
+    a_execute, b_continue and so on. Returns the calls they made, and the two analyses."""
+    for name, method in methods.items():
+        module, action = name.split("_")
+
+        def logged(self, *args, name=name, method=method):
+            logging.info(f"wait call: {name}")
+            return method(self, *args)
+
+        monkeypatch.setattr(
+            {"a": WaitAnalyzerModule_A, "b": WaitAnalyzerModule_B}[module], f"{action}_analysis", logged, raising=False)
+
+    root = _create_root("test")
+    root.schedule()
+    engine = Engine()
+    for module in ("test_wait_a", "test_wait_b"):
+        engine.configuration_manager.enable_module(module, "test_groups")
+
+    engine.start_single_threaded(execution_mode=EngineExecutionMode.SINGLE_SHOT)
+    observable = load_root(get_storage_dir(root.uuid)).get_observable_by_spec(F_TEST, "test")
+    calls = [r.getMessage().removeprefix("wait call: ") for r in search_log("wait call: ")]
+    return calls, observable.get_analysis(WaitAnalysis_A), observable.get_analysis(WaitAnalysis_B)
+
+
+def _complete(self, observable, *args):
+    self.create_analysis(observable)
+    return AnalysisExecutionResult.COMPLETED
+
+
+def _delay_by_zero(self, observable):
+    return self.delay_analysis(observable, self.create_analysis(observable), seconds=0)
+
+
+def _complete_after_b(self, observable, *args):
+    self.wait_for_analysis(observable, WaitAnalysis_B)
+    return _complete(self, observable)
+
+
+@pytest.mark.integration
+def test_a_module_that_waits_on_a_delayed_analysis_runs_in_the_pass_that_resumes_it(monkeypatch):
+    # so that the resume is the one at the end of the pass
+    monkeypatch.setattr("saq.engine.executor.DUE_ANALYSIS_CHECK_FREQUENCY", 3600)
+    calls, a, b = _wait_on_b(
+        monkeypatch, a_execute=_complete_after_b, b_execute=_delay_by_zero, b_continue=_complete)
+
+    assert calls[-2:] == ["b_continue", "a_execute"]
+    assert b.completed
+    assert a.completed
+
+
+@pytest.mark.integration
+def test_a_module_that_waits_while_it_is_resumed_is_continued_and_not_started_over(monkeypatch):
+    calls, a, b = _wait_on_b(
+        monkeypatch, a_execute=_delay_by_zero, a_continue=_complete_after_b, b_execute=_complete)
+
+    assert calls.count("a_execute") == 1
+    assert calls[-1] == "a_continue"
+    assert b.completed
+    assert a.completed
+
+
 @pytest.mark.integration
 def test_a_module_that_always_delays_by_zero_does_not_keep_the_pass_going(recorded_calls, monkeypatch):
     def delay_again(self, observable, analysis):
@@ -349,6 +416,62 @@ def test_an_analysis_is_resumed_again_only_while_the_rest_of_the_stack_gets_its_
     started = datetime.now() - timedelta(seconds=10)
     assert due_analysis.executor._resume_due_analysis(due_analysis.context, started, 0, stack_empty) is expected
     assert len(due_analysis.requests.deleted) == (1 if expected else 0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("second", ["repeat over its share", "cancelled first"])
+def test_only_the_answered_request_of_a_round_is_deleted(due_analysis, monkeypatch, second):
+    # an analysis whose row is deleted without a resume stays delayed for good
+    context = due_analysis.context
+    observable = context.root.add_observable_by_spec(F_TEST, "0:00|2:00")
+    analysis = DelayedAnalysisTestAnalysis()
+    observable.add_analysis(analysis)
+    analysis.delayed = True
+    (answered,) = due_analysis.requests.requests
+    due_analysis.requests.requests = (answered, DelayedAnalysisRequest(
+        context.root.uuid, observable.uuid, MODULE, datetime.now(), context.root.storage_dir, database_id=2))
+
+    if second == "cancelled first":
+        # an analyst's disposition while the first one's module ran
+        monkeypatch.setattr(due_analysis.executor, "_resume_in_pass", lambda *args: context.cancel_analysis() or True)
+    else:
+        monkeypatch.setattr(due_analysis.executor, "_resume_in_pass", lambda *args: True)
+        context.resumed_in_pass.add(analysis.uuid)
+        context.repeat_resume_seconds = 1000
+
+    assert due_analysis.executor._resume_due_analysis(context, datetime.now(), 0)
+    assert due_analysis.requests.deleted == [answered]
+
+
+@pytest.mark.unit
+def test_time_spent_on_repeats_counts_against_their_share(due_analysis, monkeypatch):
+    context = due_analysis.context
+    clock = SimpleNamespace(now=100.0)
+
+    def takes(seconds, result=None):
+        def call(*args):
+            clock.now += seconds
+            return result
+
+        return call
+
+    monkeypatch.setattr("saq.engine.executor.time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(due_analysis.executor, "_resume_in_pass", takes(5, result=True))
+    monkeypatch.setattr(context.root, "save", takes(2))
+    resume = partial(due_analysis.executor._resume_due_analysis, context, datetime.now(), 0)
+
+    # the first resume of an analysis is not a repeat
+    assert resume()
+    assert context.repeat_resume_seconds == 0
+
+    # a repeat is, and so is the save after it
+    context.resumed_in_pass.add(due_analysis.analysis.uuid)
+    assert resume()
+    assert context.repeat_resume_seconds == 7
+
+    # which is more than half of a pass that started just now
+    assert not resume()
+    assert len(due_analysis.requests.deleted) == 2
 
 
 @pytest.mark.unit
