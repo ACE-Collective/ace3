@@ -76,7 +76,8 @@ class DelayedAnalysisRequest:
                 self.analysis_module.generated_analysis_type,
                 instance=self.analysis_module.instance,
             )
-            if self.analysis is None:
+            # False means the module ran and produced nothing
+            if not isinstance(self.analysis, Analysis):
                 logging.error(
                     f"unable to load analysis {self.analysis_module.generated_analysis_type} for {self}"
                 )

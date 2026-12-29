@@ -291,6 +291,22 @@ def test_an_analysis_is_resumed_again_only_while_the_rest_of_the_stack_gets_its_
 
 
 @pytest.mark.unit
+def test_a_request_whose_module_produced_nothing_is_dropped(due_analysis, caplog):
+    # a worker died with the request queued and nothing saved, and on the rerun the module had no answer
+    context = due_analysis.context
+    observable = context.root.add_observable_by_spec(F_TEST, "no answer")
+    observable.add_no_analysis(DelayedAnalysisTestAnalysis())
+    request = DelayedAnalysisRequest(
+        context.root.uuid, observable.uuid, MODULE, datetime.now(), context.root.storage_dir, database_id=2)
+    due_analysis.requests.requests = (request,)
+
+    assert not due_analysis.executor._resume_due_analysis(context, datetime.now(), 0)
+    assert due_analysis.requests.deleted == [request]
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
+        f"unable to load analysis {DelayedAnalysisTestAnalysis} for {request}"]
+
+
+@pytest.mark.unit
 def test_an_analysis_not_resumed_yet_does_not_wait_for_a_share(due_analysis, monkeypatch):
     monkeypatch.setattr(due_analysis.executor, "_resume_in_pass", lambda *args: True)
     due_analysis.context.repeat_resume_seconds = 1000
