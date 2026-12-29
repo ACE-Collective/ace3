@@ -910,11 +910,12 @@ the pass's cumulative budget. What bounds it:
 - **Cost.** It looks at most once a second (`DUE_ANALYSIS_CHECK_FREQUENCY`; `delayed_until` holds
   whole seconds), and queries the database, by the index on `uuid`, only when the tree has a
   delayed analysis.
-- **Order on disk.** After each resume the root is saved, whatever the mode's
-  `root_save_frequency`, then the request's row is deleted, and only then is the next request
-  resumed. So a module that hangs, which gets the worker killed, loses nothing the resumes before it
-  answered. A worker that dies between the save and the delete resumes an analysis twice; the other
-  order would leave one delayed with no row.
+- **Order on disk.** Whatever the mode's `root_save_frequency`, the root is saved before the first
+  resume of a round and again after each one, then the request's row is deleted, and only then is the
+  next request resumed. So a module that hangs, which gets the worker killed, loses nothing the pass did
+  before it, the answer of the request the pass was queued for included. A worker that dies between the
+  save and the delete resumes an analysis twice; the other order would leave one delayed with no row.
+  What the dead pass still had on its stack is analyzed by the work item that takes over (§12.6).
 - **Repeats.** An analysis the pass already resumed is resumed again only while the stack has other
   work, and only while such repeats have taken less than half of the pass. So a module that delays
   by 0 seconds neither keeps the pass going nor starves the rest of the stack. Its row waits for a
@@ -1204,6 +1205,13 @@ can never be attributed and the file would otherwise be immortal. The workload r
 was never deleted (the `finally` never ran), so the item is immediately
 re-claimable — and gate 8 (`is_analysis_failed`) skips the module that killed it.
 
+The dead pass's work stack is gone. Every save in the middle of a pass therefore puts
+`analysis_pass_running` in the `root.state` it writes (`AnalysisExecutor._save_running_pass`), and the
+save at the end of the pass does not. A delayed analysis request that loads a root with that flag
+analyzes every observable after its own target, as a root work item always does. Otherwise what an
+answer saved before the death had added to the tree would never be analyzed: its module does not
+answer again.
+
 At engine start `TrackingReader.recover_pending_failures` promotes any leftover
 `worker-*.json` that still names a module — never cleared by its owner, so
 unresolved by definition — discards the rest, and hands each pending record to a
@@ -1236,7 +1244,7 @@ analysis modes that do not write mid-pass (§19.7).
 `_check_for_outstanding_work(cursor, ctx)`:
 
 ```sql
-SELECT uuid FROM workload WHERE uuid = :root AND analysis_mode != :original_mode
+SELECT uuid FROM workload WHERE uuid = :root [AND analysis_mode != :original_mode]
 UNION SELECT uuid FROM locks WHERE uuid = :root AND lock_uuid != :my_lock
 LIMIT 1
 ```
@@ -1247,6 +1255,9 @@ SELECT uuid FROM delayed_analysis WHERE uuid = :root [AND id != :this_request]
 
 Both exclusions matter: our own workload row is still present (it is deleted in
 `Worker.execute`'s `finally`, after all of this) and our own lock is still held.
+A delayed analysis request has no workload row, so for it the mode is not excluded: a row in the
+root's own mode is a first pass whose worker died, which is run again after the delays it left that
+are due (§5.3), and still needs the root.
 
 The predicate gates three decisions — detections, cleanup, search indexing —
 and is evaluated **once per work item**. `_query_outstanding_work` opens the one
@@ -1429,7 +1440,7 @@ JSON document to `data.json.tmp` and `shutil.move`s it into place. It is called:
   applies the analysis mode's `root_save_frequency` policy (§16.2, §19.7). Unset
   (every detection mode by default) writes nothing here; `0` writes every time;
   `N` writes at most once every `N` seconds;
-- after each delayed analysis the pass resumed itself (§10.2), whatever the policy;
+- before and after the delayed analyses the pass resumes itself (§10.2), whatever the policy;
 - once at the end of `_execute_analysis`, on success *and* on failure — this is
   the unconditional boundary write that makes the policy above safe to defer;
 - again in `_convert_to_alert`;
@@ -1536,8 +1547,8 @@ per-mode `maximum_cumulative_analysis_warning_time`,
 `root_save_frequency` (each falls back to `global_settings`).
 
 `root_save_frequency` is how often the in-flight tree is written to disk *during*
-a pass (§19.7). Omitted/`null` never writes mid-pass, except after resuming a delayed analysis
-(§10.2) — correct for detection modes,
+a pass (§19.7). Omitted/`null` never writes mid-pass, except before and after resuming a delayed
+analysis (§10.2) — correct for detection modes,
 where nobody is watching an individual root; `0` writes after every module
 invocation; `N` writes at most once every `N` seconds. The shipped config sets `5`
 on `correlation`, `dispositioned` and `event`, the modes an analyst may be looking

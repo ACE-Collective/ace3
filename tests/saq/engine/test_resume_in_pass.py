@@ -237,11 +237,10 @@ def test_what_a_resume_answered_is_on_disk_before_the_next_one_runs(monkeypatch)
     assert make_delayed_analysis_due(root.uuid) == 3
     _run_engine()
 
-    # the first is what the pass was queued for: its row is deleted with the work item, and the save after
-    # the second has its answer too
+    # the first is what the pass was queued for: its row is deleted with the work item
     assert [r.getMessage() for r in search_log("on disk for")] == [
         f"on disk for {values[0]}: completed=[] rows=3",
-        f"on disk for {values[1]}: completed=[] rows=3",
+        f"on disk for {values[1]}: completed={values[:1]} rows=3",
         f"on disk for {values[2]}: completed={values[:2]} rows=2",
     ]
     assert all(_analysis(root, value).completed for value in values)
@@ -249,8 +248,8 @@ def test_what_a_resume_answered_is_on_disk_before_the_next_one_runs(monkeypatch)
 
 @pytest.mark.integration
 def test_a_second_resume_in_the_pass_sees_what_the_first_one_changed(monkeypatch):
-    # a resume reads the details from disk, and nothing else saves what the resume this pass was queued
-    # for changed: the module would poll the job it is done with, and start the next one again
+    # a resume reads the details from disk, so what the resume this pass was queued for changed has to be
+    # there: the module would poll the job it is done with, and start the next one again
     def poll_twice(self, observable, analysis):
         logging.info(f"details at resume: {analysis.request_count}")
         analysis.details["request_count"] += 1
@@ -464,10 +463,10 @@ def test_time_spent_on_repeats_counts_against_their_share(due_analysis, monkeypa
     assert resume()
     assert context.repeat_resume_seconds == 0
 
-    # a repeat is, and so is the save after it
+    # a repeat is, and so are the saves before and after it
     context.resumed_in_pass.add(due_analysis.analysis.uuid)
     assert resume()
-    assert context.repeat_resume_seconds == 7
+    assert context.repeat_resume_seconds == 9
 
     # which is more than half of a pass that started just now
     assert not resume()
@@ -511,6 +510,20 @@ def test_a_request_whose_module_produced_nothing_does_not_lose_the_alert(monkeyp
     assert _requests(root).count() == 0
     assert get_db().query(Alert).filter(Alert.uuid == root.uuid).count() == 1
     assert load_root(get_storage_dir(root.uuid)).analysis_mode == ANALYSIS_MODE_CORRELATION
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("nothing_to_resume", ["nothing due", "a repeat over its share"])
+def test_a_pass_that_resumes_nothing_does_not_save_the_tree(due_analysis, monkeypatch, nothing_to_resume):
+    context = due_analysis.context
+    if nothing_to_resume == "nothing due":
+        due_analysis.requests.requests = ()
+    else:
+        context.resumed_in_pass.add(due_analysis.analysis.uuid)
+        context.repeat_resume_seconds = 1000
+
+    monkeypatch.setattr(context.root, "save", lambda: pytest.fail("the tree was saved"))
+    assert not due_analysis.executor._resume_due_analysis(context, datetime.now(), 0)
 
 
 @pytest.mark.unit

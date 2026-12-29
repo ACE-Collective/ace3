@@ -95,6 +95,8 @@ class EngineExecutionContext:
         self.resumed_in_pass: set[str] = set()
         # time.monotonic() value before which the pass does not look for due delayed analysis again
         self.next_due_analysis_check: float = 0
+        # whether the worker that ran the last pass on this root died before the pass ended
+        self.takes_over_dead_pass: bool = False
         # how long this pass has spent resuming analysis it had already resumed
         self.repeat_resume_seconds: float = 0
 

@@ -275,10 +275,10 @@ is written there, change the tag to point at it.
   stays delayed. The completing cycle's cache capture depends on the before-snapshot seeing it delayed.
   See `saq/modules/base_module.py::AnalysisModule.analyze` and
   `saq/engine/executor.py::AnalysisExecutor._release_unanswered_resume`. [docs/ENGINE.md §10.2; #1368]
-- **A pass that resumes a delayed analysis of its own root saves the tree, then deletes the row,
-  before it resumes the next one.** Deleting first leaves an analysis delayed with nothing to resume
-  it when the worker dies in between, and a later save loses what it answered when the next module
-  hangs. See `saq/engine/executor.py::AnalysisExecutor._resume_due_analysis`.
+- **A pass that resumes a delayed analysis of its own root saves the tree before it calls the module,
+  and after it, and only then deletes the row.** A module that hangs gets the worker killed, and with it
+  goes what is not on disk. Deleting first leaves an analysis delayed with nothing to resume
+  it when the worker dies in between. See `saq/engine/executor.py::AnalysisExecutor._resume_due_analysis`.
   [docs/ENGINE.md §10.2; #1450]
 - **A pass resumes the same analysis again only while its stack has other work, and for less than
   half of its time.** A module that delays by 0 seconds is always due. See
@@ -307,7 +307,8 @@ is written there, change the tag to point at it.
   See `saq/engine/analysis_orchestrator.py::AnalysisOrchestrator._handle_post_analysis_logic`.
   [docs/ENGINE_DESIGN_NOTES.md §19.8]
 - **The outstanding-work SQL excludes the work item's own workload row, its own lock and the
-  delayed row being resumed.** Otherwise a work item always sees itself and never alerts. See
+  delayed row being resumed.** Otherwise a work item always sees itself and never alerts. A delayed
+  analysis request has no workload row of its own, so any row there is work it must leave the root to. See
   `saq/engine/analysis_orchestrator.py::AnalysisOrchestrator._check_for_outstanding_work`.
   [docs/ENGINE.md §13.1]
 - **The search index task is submitted only after `clear_work_target()` has released the
@@ -343,6 +344,10 @@ is written there, change the tag to point at it.
   `saq/engine/executor.py::AnalysisExecutor._save_root` and
   `saq/engine/analysis_orchestrator.py::AnalysisOrchestrator._execute_analysis`.
   [docs/ENGINE_DESIGN_NOTES.md §19.7]
+- **A save in the middle of a pass goes through `_save_running_pass`, which marks the tree on disk
+  as unfinished.** The work stack is not saved, so the work item that takes over from a dead worker has
+  to know that it must look at every observable. An unmarked save drops what was still on the stack.
+  See `saq/engine/executor.py::AnalysisExecutor._save_running_pass`. [docs/ENGINE.md §12.6; #1450]
 - **`set_analysis_failed` keys on `type:value`, not on the observable's uuid.** A crash can
   re-create the observable with a new uuid. See `saq/analysis/root.py::RootAnalysis.set_analysis_failed`.
   [docs/ENGINE_DESIGN_NOTES.md §19.7]

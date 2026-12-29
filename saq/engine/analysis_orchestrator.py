@@ -358,15 +358,23 @@ class AnalysisOrchestrator:
         Returns:
             True if there is outstanding work, False otherwise
         """
+        # a root work item's own workload row is still there. a delayed analysis request has none, so for it
+        # any row is other work, in its own mode too: a first pass whose worker died is run again
+        # after the delays it left behind that are due
+        own_row = " AND analysis_mode != %s"
+        own_row_params = (execution_context.root.original_analysis_mode,)
+        if isinstance(execution_context.work_item, DelayedAnalysisRequest):
+            own_row, own_row_params = "", ()
+
         # first check workload and locks
         cursor.execute(
-            """SELECT uuid FROM workload WHERE uuid = %s AND analysis_mode != %s
+            f"""SELECT uuid FROM workload WHERE uuid = %s{own_row}
                      UNION SELECT uuid FROM locks WHERE uuid = %s AND lock_uuid != %s
                      LIMIT 1
                      """,
             (
                 execution_context.root.uuid,
-                execution_context.root.original_analysis_mode,
+                *own_row_params,
                 execution_context.root.uuid,
                 self.lock_manager.lock_uuid,
             ),

@@ -39,6 +39,7 @@ from saq.constants import (
     EVENT_OBSERVABLE_ADDED,
     EVENT_RELATIONSHIP_ADDED,
     EVENT_TAG_ADDED,
+    STATE_ANALYSIS_PASS_RUNNING,
     STATE_ANALYSIS_START_TIME,
     STATE_POST_ANALYSIS_EXECUTED,
     STATE_PRE_ANALYSIS_EXECUTED,
@@ -299,6 +300,13 @@ class AnalysisExecutor:
             else:
                 context.root.state[STATE_TOTAL_ANALYSIS_TIME_SECONDS] = 0
                 context.root.state[STATE_ANALYSIS_START_TIME] = local_time()
+
+            context.takes_over_dead_pass = context.root.state.pop(STATE_ANALYSIS_PASS_RUNNING, False)
+            if context.takes_over_dead_pass:
+                logging.info(
+                    "the last pass on %s never ended: analyzing every observable again", context.root,
+                    extra={"root_uuid": context.root.uuid},
+                )
 
             # the delayed analysis this pass resumes stays delayed until its module is called on it
             context.resuming_request = context.delayed_analysis_request
@@ -640,6 +648,12 @@ class AnalysisExecutor:
             )  # should be the only thing on the stack
             assert len(context.work_stack) == 0
             context.first_pass = False
+
+            # what the dead worker still had to analyze is in the tree, but not on our stack
+            if context.takes_over_dead_pass:
+                for observable in context.root.all_observables:
+                    context.work_stack.append(observable)
+
             return work_item
         else:
             return None
@@ -714,6 +728,7 @@ class AnalysisExecutor:
             return False
 
         resumed = False
+        saved = False
         for request in due_requests:
             if context.cancel_analysis_flag:
                 break
@@ -750,13 +765,18 @@ class AnalysisExecutor:
                 continue
 
             resume_start = time.monotonic()
+            # everything the pass did is on disk before each resume, as it was when a resume had a pass of
+            # its own: if this one hangs, the worker is killed, and a module that took its result from
+            # the remote side cannot always take it twice. the module also gets the details of its
+            # analysis from disk
+            if not saved:
+                self._save_running_pass(context)
+                saved = True
+
             if self._resume_in_pass(context, request, start_time, total_analysis_time_seconds):
-                # before the next resume: if that one hangs, the worker is killed, and a module that
-                # took its result from the remote side cannot always take it twice. and in this order:
-                # a worker that dies between the two resumes an analysis twice, where the other order
-                # would leave one delayed on disk with no row to resume it
-                root.save()
-                context.last_root_save = datetime.now()
+                # in this order: a worker that dies between the two resumes an analysis twice, where the
+                # other order would leave one delayed on disk with no row to resume it
+                self._save_running_pass(context)
                 self._delete_due_request(root, request)
                 resumed = True
 
@@ -798,10 +818,6 @@ class AnalysisExecutor:
                 "module_name": request.analysis_module.name,
             },
         )
-
-        # the module gets the details as they are on disk, and what an earlier resume of this pass changed
-        # in them may not be there yet
-        context.root.analysis_tree_manager.save_analysis_details(request.analysis)
 
         # execute_final_analysis() cannot continue a delayed analysis, and final analysis starts
         # over anyway once nothing is delayed
@@ -1072,8 +1088,8 @@ class AnalysisExecutor:
     def _get_root_save_frequency(self, analysis_mode: str) -> Optional[int]:
         """Returns the mid-pass save policy for the given analysis mode.
 
-        None means "never write mid-pass, only at the boundaries of the pass" (and after
-        resuming delayed analysis inside it, see _resume_due_analysis). 0 means
+        None means "never write mid-pass, only at the boundaries of the pass" (and before and
+        after resuming delayed analysis inside it, see _resume_due_analysis). 0 means
         "write after every module invocation". N means "write at most once every N
         seconds".
         """
@@ -1099,9 +1115,21 @@ class AnalysisExecutor:
         if frequency and (datetime.now() - context.last_root_save).total_seconds() < frequency:
             return False
 
-        root.save()
-        context.last_root_save = datetime.now()
+        self._save_running_pass(context)
         return True
+
+    def _save_running_pass(self, context: EngineExecutionContext):
+        """Writes the in-flight analysis tree to disk, marked as the tree of a pass that has not
+        ended: the work stack is not in it, so a work item that takes over from a dead worker has to
+        look at every observable again."""
+        state = context.root.state
+        state[STATE_ANALYSIS_PASS_RUNNING] = True
+        try:
+            context.root.save()
+        finally:
+            del state[STATE_ANALYSIS_PASS_RUNNING]
+
+        context.last_root_save = datetime.now()
 
     def _check_for_analysis_timeout(
         self,
