@@ -44,8 +44,17 @@ class DelayedAnalysisRequest:
         Returns True if everything loaded successfully, False otherwise."""
 
         logging.debug(f"loading {self}")
-        self.root = RootAnalysis(uuid=self.uuid, storage_dir=self.storage_dir)
-        self.root.load()
+        root = RootAnalysis(uuid=self.uuid, storage_dir=self.storage_dir)
+        root.load()
+        return self.resolve(root, configuration_manager)
+
+    def resolve(self, root: RootAnalysis, configuration_manager: ConfigurationManager) -> bool:
+        """Finds the observable, analysis_module and analysis objects of this request in root, which is
+        already loaded.
+
+        Returns True if everything was found, False otherwise."""
+
+        self.root = root
 
         # get a reference to the observable the delayed analysis is for
         self.observable = self.root.get_observable(self.observable_uuid)

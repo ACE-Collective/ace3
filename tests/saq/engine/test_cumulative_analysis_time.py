@@ -22,7 +22,7 @@ from saq.engine.execution_context import EngineExecutionContext
 from saq.engine.executor import AnalysisExecutor
 from saq.engine.tracking import NullTrackingWriter
 from saq.util.uuid import get_storage_dir
-from tests.saq.helpers import create_root_analysis, log_count
+from tests.saq.helpers import create_root_analysis, log_count, make_delayed_analysis_due
 
 #
 # unit tests over the budget lifetime: a DelayedAnalysisRequest resumption
@@ -80,7 +80,7 @@ def test_budget_defaults_to_zero_when_missing(root_analysis):
 def test_total_analysis_time_seconds_accumulates_across_delayed_analysis():
     root = create_root_analysis(analysis_mode='test_groups')
     root.initialize_storage()
-    root.add_observable_by_spec(F_TEST, '0:00|0:10')
+    root.add_observable_by_spec(F_TEST, '5:00|10:00')
     root.save()
     root.schedule()
 
@@ -93,6 +93,7 @@ def test_total_analysis_time_seconds_accumulates_across_delayed_analysis():
     assert root.delayed
     first_pass = root.state[STATE_TOTAL_ANALYSIS_TIME_SECONDS]
     assert first_pass > 0
+    assert make_delayed_analysis_due(root.uuid) == 1
 
     # the second pass resumes it, and must pick the budget back up where the
     # first pass left it rather than starting over at zero
@@ -136,6 +137,7 @@ def test_cumulative_fail_time_trips_across_delayed_analysis():
     # spends ~2 seconds and then requests delayed analysis
     engine.start_single_threaded(execution_mode=EngineExecutionMode.SINGLE_SHOT)
     assert log_count('ACE took too long to analyze') == 0
+    assert make_delayed_analysis_due(root.uuid) == 1
 
     # spends another ~2 seconds, which puts the run over the 3 second limit
     engine.start_single_threaded(execution_mode=EngineExecutionMode.SINGLE_SHOT)

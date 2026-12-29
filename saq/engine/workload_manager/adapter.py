@@ -83,6 +83,15 @@ class WorkloadManagerAdapter(WorkloadManagerInterface):
         Returns True if the request was recorded, False if it was not."""
         return self._workload_manager.add_delayed_analysis_request(root, observable, analysis_module, hours, minutes, seconds)
 
+    def get_due_delayed_analysis_requests(self, root: RootAnalysis) -> list[DelayedAnalysisRequest]:
+        """Returns the (unloaded) delayed analysis requests of root that are due, earliest first. The
+        caller holds the lock on root."""
+        return self._workload_manager.get_due_delayed_analysis_requests(root)
+
+    def delete_delayed_analysis_requests(self, requests: list[DelayedAnalysisRequest]) -> None:
+        """Deletes the given delayed analysis requests. Unlike clear_work_target, the lock is kept."""
+        return self._workload_manager.delete_delayed_analysis_requests(requests)
+
     def clear_delayed_analysis_requests(self, root):
         """Clear all delayed analysis requests for the given RootAnalysis object."""
         return self._workload_manager.clear_delayed_analysis_requests(root) 

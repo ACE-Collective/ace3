@@ -250,6 +250,7 @@ class Worker:
         return AnalysisExecutor(
             configuration_manager=self.configuration_manager,
             delayed_analysis_interface=DelayedAnalysisAdapter(self),
+            workload_manager=self.workload_manager,
             shutdown_interface=WorkerShutdownAdapter(self),
             tracking_message_manager=self.tracking_message_manager,
             single_threaded_mode=self.config.single_threaded_mode

@@ -31,7 +31,7 @@ from saq.modules.test import (
     DelayedAnalysisTestModule,
 )
 from saq.util.uuid import get_storage_dir
-from tests.saq.helpers import create_root_analysis, log_count
+from tests.saq.helpers import create_root_analysis, log_count, make_delayed_analysis_due
 
 
 def _executor() -> AnalysisExecutor:
@@ -176,7 +176,7 @@ def test_a_failure_walking_the_tree_is_logged_and_not_raised(caplog):
 def test_an_aborted_analysis_tells_the_module_its_delay_was_dropped():
     root = create_root_analysis(analysis_mode="test_groups")
     root.initialize_storage()
-    observable = root.add_observable_by_spec(F_TEST, "0:00|0:30")
+    observable = root.add_observable_by_spec(F_TEST, "5:00|10:00")
     root.save()
     root.schedule()
 
@@ -186,6 +186,7 @@ def test_an_aborted_analysis_tells_the_module_its_delay_was_dropped():
     # the first pass delays the analysis
     engine.start_single_threaded(execution_mode=EngineExecutionMode.SINGLE_SHOT)
     assert load_root(get_storage_dir(root.uuid)).delayed
+    assert make_delayed_analysis_due(root.uuid) == 1
 
     # the pass that resumes it is past the cumulative limit before the module runs again, so the
     # root's analysis aborts and its delayed request is cleared
@@ -205,15 +206,16 @@ def test_an_aborted_analysis_tells_the_module_its_delay_was_dropped():
 def test_a_delay_dropped_by_an_abort_is_not_handed_over_again():
     root = create_root_analysis(analysis_mode="test_groups")
     root.initialize_storage()
-    root.add_observable_by_spec(F_TEST, "0:00|0:30")
+    root.add_observable_by_spec(F_TEST, "5:00|10:00")
     # a second delay on the root, not the one the resumed pass resumes
-    pending = root.add_observable_by_spec(F_TEST, "5:00|10:00")
+    pending = root.add_observable_by_spec(F_TEST, "6:00|10:00")
     root.save()
     root.schedule()
 
     engine = Engine()
     engine.configuration_manager.enable_module("test_delayed_analysis", "test_groups")
     engine.start_single_threaded(execution_mode=EngineExecutionMode.SINGLE_SHOT)
+    assert make_delayed_analysis_due(root.uuid) == 2
 
     get_config().global_settings.maximum_cumulative_analysis_fail_time = 0
     engine.start_single_threaded(execution_mode=EngineExecutionMode.SINGLE_SHOT)

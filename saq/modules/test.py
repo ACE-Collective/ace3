@@ -570,7 +570,7 @@ class SlowDelayedAnalysisTestModule(AnalysisModule):
     def execute_analysis(self, test) -> AnalysisExecutionResult:
         analysis = self.create_analysis(test)
         time.sleep(float(test.value))
-        return self.delay_analysis(test, analysis, seconds=0, timeout_minutes=1)
+        return self.delay_analysis(test, analysis, minutes=5, timeout_minutes=10)
 
     def continue_analysis(self, observable: Observable, analysis: Analysis) -> AnalysisExecutionResult:
         time.sleep(float(observable.value))

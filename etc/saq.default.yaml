@@ -96,7 +96,8 @@ global:
   # amount of time (in seconds) that we expect a single analysis module to take
   maximum_analysis_time: 60
   # how often the in-flight analysis tree is written to disk during a single pass.
-  # leave unset to only write at pass boundaries -- correct for high volume detection
+  # leave unset to only write at pass boundaries (and after resuming a delayed analysis
+  # inside the pass) -- correct for high volume detection
   # modes where nobody is watching an individual root and restarting a crashed root
   # from the beginning is cheaper than serializing the whole tree per module.
   # set to 0 to write after every module invocation, or to N to write at most once

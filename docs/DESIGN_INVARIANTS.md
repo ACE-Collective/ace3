@@ -270,9 +270,18 @@ is written there, change the tag to point at it.
   `saq/engine/worker.py::Worker.delay_analysis`. [docs/ENGINE_DESIGN_NOTES.md §19.4]
 - **A resumed analysis stays delayed until its module has answered.** If the work item that
   resumed it, or the pass itself (cancel, timeout, error), ends without calling its module on
-  it, the executor unmarks it, because its row is deleted when the pass ends, however it ends. The completing cycle's cache capture depends on the before-snapshot seeing it delayed.
+  it, the executor unmarks it, because its row is deleted when the pass ends, however it ends.
+  The exception is a resume inside a running pass that is cancelled first: its row stays, so it
+  stays delayed. The completing cycle's cache capture depends on the before-snapshot seeing it delayed.
   See `saq/modules/base_module.py::AnalysisModule.analyze` and
   `saq/engine/executor.py::AnalysisExecutor._release_unanswered_resume`. [docs/ENGINE.md §10.2; #1368]
+- **A pass that resumes a delayed analysis of its own root saves the tree before it deletes the
+  row.** The other order leaves an analysis delayed with nothing to resume it when the worker dies
+  in between. See `saq/engine/executor.py::AnalysisExecutor._resume_due_analysis`.
+  [docs/ENGINE.md §10.2; #1450]
+- **A pass resumes the same analysis again only while its stack has other work, and for less than
+  half of its time.** A module that delays by 0 seconds is always due. See
+  `saq/engine/executor.py::AnalysisExecutor._resume_due_analysis`. [docs/ENGINE.md §10.2; #1450]
 - **A transferred work item runs in the workload row's mode, not the mode saved in
   `data.json`.** See
   `saq/engine/workload_manager/database.py::DatabaseWorkloadManager.transfer_work_target`.
@@ -325,7 +334,8 @@ is written there, change the tag to point at it.
   hook, so a later abort of the same root does not call it again. See
   `saq/engine/executor.py::AnalysisExecutor.notify_delayed_analysis_abandoned`.
   [docs/ENGINE.md §6.4; #1363]
-- **`is_resuming_delayed_module` is true only for the module the delayed request names.** See
+- **`is_resuming_delayed_module` is true only for the module and observable of a delayed request
+  this work item resumed.** See
   `saq/engine/executor.py::AnalysisExecutor._execute_module_analysis`. [docs/ENGINE.md §8.1]
 - **The `root_save_frequency` throttle may defer saves but never skip them.** The save at the
   end of `_execute_analysis` runs on every exit path, even when the delta is empty. See
@@ -336,7 +346,8 @@ is written there, change the tag to point at it.
   re-create the observable with a new uuid. See `saq/analysis/root.py::RootAnalysis.set_analysis_failed`.
   [docs/ENGINE_DESIGN_NOTES.md §19.7]
 - **A failed analysis is deleted for retry only immediately before the module reruns, at most
-  once per work item, and never inside `accepts()`.** See
+  once per work item, and never inside `accepts()`.** A work item never retries an analysis that
+  failed when it resumed it. See
   `saq/engine/executor.py::AnalysisExecutor._retry_used_up`. [docs/ENGINE.md §12.4]
 - **The cumulative time budget resets for each new work item and carries over only to a
   delayed resumption.** See `saq/engine/executor.py::AnalysisExecutor.execute`.

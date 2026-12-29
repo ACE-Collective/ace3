@@ -88,9 +88,15 @@ class EngineExecutionContext:
         self.last_analyze_time_warning: Optional[datetime] = None
         # (observable uuid, module path) of every failed analysis this work item retried
         self.retried_analysis: set[tuple[str, str]] = set()
-        # the delayed analysis this work item resumes, until its module has been called on it.
-        # it stays delayed until then, and is the one delayed analysis the executor still runs
-        self.resuming_analysis: Optional["Analysis"] = None
+        # the request whose analysis is being resumed, until its module has been called on it. the
+        # analysis stays delayed until then, and is the one delayed analysis the executor still runs
+        self.resuming_request: Optional[DelayedAnalysisRequest] = None
+        # uuid of every delayed analysis resumed inside this pass (see AnalysisExecutor._resume_due_analysis)
+        self.resumed_in_pass: set[str] = set()
+        # time.monotonic() value before which the pass does not look for due delayed analysis again
+        self.next_due_analysis_check: float = 0
+        # how long this pass has spent resuming analysis it had already resumed
+        self.repeat_resume_seconds: float = 0
 
     @property
     def root(self) -> Optional[RootAnalysis]:
@@ -107,6 +113,17 @@ class EngineExecutionContext:
     def delayed_analysis_request(self) -> Optional[DelayedAnalysisRequest]:
         """Returns the DelayedAnalysisRequest object the current process is analyzing."""
         return self.work_item if isinstance(self.work_item, DelayedAnalysisRequest) else None
+
+    @property
+    def resuming_analysis(self) -> Optional["Analysis"]:
+        """Returns the delayed analysis being resumed whose module has not been called on it yet."""
+        return self.resuming_request.analysis if self.resuming_request is not None else None
+
+    def is_resumed(self, analysis: "Analysis") -> bool:
+        """Returns True if this work item resumed the given delayed analysis: it is the one the work
+        item was queued for, or one that came due during the pass."""
+        request = self.delayed_analysis_request
+        return analysis.uuid in self.resumed_in_pass or (request is not None and analysis is request.analysis)
 
     @property
     def is_delayed_analysis(self) -> bool:
