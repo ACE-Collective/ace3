@@ -922,6 +922,9 @@ the pass's cumulative budget. What bounds it:
 - **A cancel** before the module was called leaves the analysis delayed and its row queued. A
   request that no longer resolves (its observable or module is gone) is dropped, as in a pass of
   its own.
+- **A request whose module produced nothing** is dropped too. A dead worker leaves one behind when the
+  module, run again, has no answer. In a pass of its own its module turns the observable down and the
+  pass goes on to its end, because it may be the root's last, which handles the detections.
 
 What a module can count on is therefore not the interval it asked for. A due resume still waits for
 the module call in progress, for the other resumes of its root due in the same round, and, when no

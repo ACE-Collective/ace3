@@ -50,7 +50,7 @@ class DelayedAnalysisRequest:
 
     def resolve(self, root: RootAnalysis, configuration_manager: ConfigurationManager) -> bool:
         """Finds the observable, analysis_module and analysis objects of this request in root, which is
-        already loaded.
+        already loaded. analysis is False when the module ran again and produced nothing.
 
         Returns True if everything was found, False otherwise."""
 
@@ -76,8 +76,7 @@ class DelayedAnalysisRequest:
                 self.analysis_module.generated_analysis_type,
                 instance=self.analysis_module.instance,
             )
-            # False means the module ran and produced nothing
-            if not isinstance(self.analysis, Analysis):
+            if self.analysis is None:
                 logging.error(
                     f"unable to load analysis {self.analysis_module.generated_analysis_type} for {self}"
                 )

@@ -14,7 +14,7 @@ import pytest
 from saq.analysis.root import RootAnalysis, load_root
 from saq.configuration.config import get_analysis_module_config, get_config
 from saq.constants import ANALYSIS_MODE_CORRELATION, DIRECTIVE_EXCLUDE_ALL, F_TEST, AnalysisExecutionResult
-from saq.database.model import DelayedAnalysis
+from saq.database.model import Alert, DelayedAnalysis
 from saq.database.pool import get_db
 from saq.database.util.delayed_analysis import add_delayed_analysis_request
 from saq.engine.configuration_manager import ConfigurationManager
@@ -475,7 +475,7 @@ def test_time_spent_on_repeats_counts_against_their_share(due_analysis, monkeypa
 
 
 @pytest.mark.unit
-def test_a_request_whose_module_produced_nothing_is_dropped(due_analysis, caplog):
+def test_a_due_request_whose_module_produced_nothing_is_dropped(due_analysis, caplog):
     # a worker died with the request queued and nothing saved, and on the rerun the module had no answer
     context = due_analysis.context
     observable = context.root.add_observable_by_spec(F_TEST, "no answer")
@@ -486,8 +486,31 @@ def test_a_request_whose_module_produced_nothing_is_dropped(due_analysis, caplog
 
     assert not due_analysis.executor._resume_due_analysis(context, datetime.now(), 0)
     assert due_analysis.requests.deleted == [request]
-    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
-        f"unable to load analysis {DelayedAnalysisTestAnalysis} for {request}"]
+    (record,) = logged_with(caplog, logging.INFO, observable_uuid=observable.uuid)
+    assert record.getMessage() == f"dropping {request}: its module produced no analysis when it ran again"
+
+
+@pytest.mark.integration
+def test_a_request_whose_module_produced_nothing_does_not_lose_the_alert(monkeypatch):
+    # the same request, as the last work of its root: the pass before it left the detections to this one
+    def detect(self, observable):
+        observable.add_detection_point("found")
+        return AnalysisExecutionResult.COMPLETED
+
+    monkeypatch.setattr(DelayedAnalysisTestModule, "execute_analysis", detect)
+    root = _create_root("no answer")
+    assert add_delayed_analysis_request(
+        root, root.get_observable_by_spec(F_TEST, "no answer"), SimpleNamespace(name=MODULE), 0, 5, 0)
+    root.schedule()
+    _run_engine()
+    assert load_root(get_storage_dir(root.uuid)).analysis_mode == "test_groups"
+
+    assert make_delayed_analysis_due(root.uuid) == 1
+    _run_engine()
+    assert log_count("error orchestrating analysis") == 0
+    assert _requests(root).count() == 0
+    assert get_db().query(Alert).filter(Alert.uuid == root.uuid).count() == 1
+    assert load_root(get_storage_dir(root.uuid)).analysis_mode == ANALYSIS_MODE_CORRELATION
 
 
 @pytest.mark.unit

@@ -655,8 +655,9 @@ class AnalysisExecutor:
             return
 
         context.resuming_request = None
+        # False if the module ran again and produced nothing (DelayedAnalysisRequest.resolve)
         analysis = request.analysis
-        if analysis is None or not analysis.delayed:
+        if not analysis or not analysis.delayed:
             return
 
         analysis.delayed = False
@@ -725,6 +726,19 @@ class AnalysisExecutor:
             # nothing can resume a request that does not resolve (resolve() logged why), here or in
             # a pass of its own, which drops it too
             if not request.resolve(root, self.configuration_manager):
+                self._delete_due_request(root, request)
+                continue
+
+            # left by a worker that died: the module ran again since, and had no answer
+            if not request.analysis:
+                logging.info(
+                    "dropping %s: its module produced no analysis when it ran again", request,
+                    extra={
+                        "root_uuid": root.uuid,
+                        "observable_uuid": request.observable_uuid,
+                        "module_name": request.analysis_module_str,
+                    },
+                )
                 self._delete_due_request(root, request)
                 continue
 
