@@ -787,6 +787,10 @@ class AnalysisExecutor:
             },
         )
 
+        # the module gets the details as they are on disk, and what an earlier resume of this pass changed
+        # in them may not be there yet
+        context.root.analysis_tree_manager.save_analysis_details(request.analysis)
+
         # execute_final_analysis() cannot continue a delayed analysis, and final analysis starts
         # over anyway once nothing is delayed
         context.final_analysis_mode = False

@@ -208,6 +208,32 @@ def test_the_tree_is_saved_before_the_request_is_deleted(monkeypatch):
 
 
 @pytest.mark.integration
+def test_a_second_resume_in_the_pass_sees_what_the_first_one_changed(monkeypatch):
+    # a resume reads the details from disk, and nothing else saves what the resume this pass was queued
+    # for changed: the module would poll the job it is done with, and start the next one again
+    def poll_twice(self, observable, analysis):
+        logging.info(f"details at resume: {analysis.request_count}")
+        analysis.details["request_count"] += 1
+        if analysis.request_count == 2:
+            return self.delay_analysis(observable, analysis, seconds=0)
+
+        return AnalysisExecutionResult.COMPLETED
+
+    monkeypatch.setattr(DelayedAnalysisTestModule, "continue_analysis", poll_twice)
+    get_config().global_settings.root_save_frequency = None
+    root = _create_root("5:00|10:00")
+    root.schedule()
+    _run_engine()
+    assert make_delayed_analysis_due(root.uuid) == 1
+    _run_engine()
+
+    assert [r.getMessage() for r in search_log("details at resume")] == ["details at resume: 1", "details at resume: 2"]
+    analysis = _analysis(root, "5:00|10:00")
+    assert analysis.completed
+    assert analysis.request_count == 3
+
+
+@pytest.mark.integration
 def test_a_module_that_always_delays_by_zero_does_not_keep_the_pass_going(recorded_calls, monkeypatch):
     def delay_again(self, observable, analysis):
         logging.info("module call: delayed again")
