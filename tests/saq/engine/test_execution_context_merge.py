@@ -55,7 +55,7 @@ from saq.engine.node_manager.node_manager_interface import NodeManagerInterface
 from saq.engine.tracking import NullTrackingWriter
 from saq.engine.worker import Worker
 from saq.util.uuid import get_storage_dir
-from tests.saq.helpers import create_root_analysis
+from tests.saq.helpers import create_root_analysis, make_delayed_analysis_due
 
 #
 # unit tests
@@ -284,12 +284,14 @@ def test_delayed_request_pass_shares_one_context(monkeypatch):
 
     root = create_root_analysis(analysis_mode="test_groups")
     root.initialize_storage()
-    root.add_observable_by_spec(F_TEST, "0:00|0:01")
+    root.add_observable_by_spec(F_TEST, "5:00|10:00")
     root.save()
     root.schedule()
 
     engine = Engine()
     engine.configuration_manager.enable_module("test_delayed_analysis", "test_groups")
+    engine.start_single_threaded(execution_mode=EngineExecutionMode.SINGLE_SHOT)
+    assert make_delayed_analysis_due(root.uuid) == 1
     engine.start_single_threaded(execution_mode=EngineExecutionMode.UNTIL_COMPLETE)
 
     assert len(captured) == 2

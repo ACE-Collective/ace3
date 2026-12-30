@@ -84,6 +84,17 @@ class WorkloadManagerInterface(ABC):
         pass
 
     @abstractmethod
+    def get_due_delayed_analysis_requests(self, root: RootAnalysis) -> list[DelayedAnalysisRequest]:
+        """Returns the (unloaded) delayed analysis requests of root that are due, earliest first. The
+        caller holds the lock on root."""
+        pass
+
+    @abstractmethod
+    def delete_delayed_analysis_request(self, request: DelayedAnalysisRequest) -> None:
+        """Deletes the given delayed analysis request. Unlike clear_work_target, the lock is kept."""
+        pass
+
+    @abstractmethod
     def clear_delayed_analysis_requests(self, root):
         """Clear all delayed analysis requests for the given RootAnalysis object."""
         pass 

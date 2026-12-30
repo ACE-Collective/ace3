@@ -424,7 +424,8 @@ ORDER BY delayed_until ASC
 
 First lockable row wins. Delayed analysis is **pinned to the node** that created
 it (no cross-node pull) — which is why draining a node has to push these
-explicitly (§14.4).
+explicitly (§14.4). A request that comes due while a pass is running on its root does not wait
+for this query: the pass resumes it itself (§10.2).
 
 ### 5.4 Locking
 
@@ -566,8 +567,9 @@ Everything below is `saq/engine/executor.py::AnalysisExecutor`.
    produced while analyzing this root also lands next to the root;
 5. seed `root.state["total_analysis_time_seconds"]` and
    `root.state["analysis_start_time"]` — reset for a `RootAnalysis` work item,
-   carried forward for a delayed-analysis resumption, so the cumulative budget
-   spans one logical analysis run (§19.6);
+   carried forward for a delayed-analysis resumption that does not take over from
+   an unfinished pass (§12.6), so the cumulative budget spans one logical analysis
+   run (§19.6);
 6. `_execute_recursive_analysis()`;
 7. if `not root.delayed` → `_execute_post_analysis()`;
 8. on `AnalysisTimeoutError`, still run `_execute_post_analysis()` before
@@ -619,6 +621,8 @@ while not context.cancel_analysis_flag:
             final_analysis_mode = True
             for o in root.all_observables: work_stack.append(o)   # one more pass
             continue
+        if _resume_due_analysis(ctx, stack_empty=True): # delays that came due (§10.2)
+            continue
         break                                       # delayed work outstanding; stop here
 
     work_item = (_get_delayed_analysis_work_item(ctx)        # the pinned delayed target
@@ -636,6 +640,7 @@ while not context.cancel_analysis_flag:
         _execute_module_analysis(ctx, root, work_item, work_stack,
                                  work_stack_buffer, module, start_time,
                                  total_analysis_time_seconds)
+        _resume_due_analysis(ctx)                       # delays that came due (§10.2)
 ```
 
 Termination is "the tree stopped changing": modules stop producing events, the
@@ -735,7 +740,9 @@ most "why didn't my module run?" answers live:
 `False` sentinel, and the `allow_reanalysis_on_failure` retry path that accepts a
 failed analysis without touching it; gate 4 has already turned away one this work item
 does not retry, see §12) → `file_size_limit` → cooldown bookkeeping → `automation_limit`
-(bypassed by `DIRECTIVE_IGNORE_AUTOMATION_LIMITS`) → `should_analyze()`.
+(which counts neither a failed analysis being retried nor the observable's own delayed
+analysis, since neither call adds one; bypassed by `DIRECTIVE_IGNORE_AUTOMATION_LIMITS`) →
+`should_analyze()`.
 
 `custom_requirement` is deliberately **not** in `accepts()`. It runs at gate 7
 so it can inspect the results of the module's declared dependencies and can raise
@@ -763,9 +770,9 @@ monitor.stop()
   `continue_analysis(obj, existing)`;
 - otherwise → `execute_analysis(obj)`.
 
-`is_resuming_delayed_module` is computed narrowly — it is true only for the module
-the `DelayedAnalysisRequest` actually names, never for other modules invoked
-during the same resumption pass. Passing it broadly would route unrelated modules
+`is_resuming_delayed_module` is computed narrowly — it is true only when the module's
+analysis of this observable is one this work item resumed (`EngineExecutionContext.is_resumed`),
+never for other modules, or other observables, analyzed during the same pass. Passing it broadly would route unrelated modules
 with persisted incomplete analyses into `continue_analysis()`, which they do not
 implement.
 
@@ -894,17 +901,52 @@ the (root, observable, module, analysis) tuple. The work stack contains exactly
 that one pinned target, and `analyze()` is called with `delayed_analysis=True`
 → `continue_analysis()`.
 
+**Inside a running pass.** That query skips a locked root, so a pass, a root's first or a
+resume, also resumes what comes due on its own root while it runs (`_resume_due_analysis`).
+It looks after every module call, and once more when the stack is empty, before the pass ends.
+Each due request is run the way a pinned target is, on the pass's own thread and under the lock
+it already holds, so no module code runs outside the lock and the time it takes counts against
+the pass's cumulative budget. What bounds it:
+
+- **Cost.** It looks at most once a second (`DUE_ANALYSIS_CHECK_FREQUENCY`; `delayed_until` holds
+  whole seconds), and queries the database, by the index on `uuid`, only when the tree has a
+  delayed analysis.
+- **Order on disk.** Whatever the mode's `root_save_frequency`, the root is saved before the first
+  resume of a round and again after each one, and only then is the next request resumed. So a module
+  that hangs, which gets the worker killed, loses nothing the pass did before it, the answer of the
+  request the pass was queued for included.
+- **Rows.** The rows of the requests a pass answered stay until the pass ends, and only then are they
+  deleted, before the check for outstanding work (§13.1). If the pass is cancelled, or its worker dies,
+  they are still there and bring a work item that takes over: it analyzes what the pass still had on its
+  stack (§12.6), and does not call the modules that answered again. The exception is a module that
+  delayed the analysis again. Its new row brings the next work item, so the old one is deleted right
+  after the save. Otherwise it would resume the analysis before the new delay is over.
+- **Repeats.** An analysis the pass already resumed is resumed again only while the stack has other
+  work, and only while such repeats have taken less than half of the pass. So a module that delays
+  by 0 seconds neither keeps the pass going nor starves the rest of the stack. Its row waits for a
+  later check, or for a pass of its own.
+- **A cancel** before the module was called, or one that stopped the module before it answered, leaves
+  the analysis delayed and its row queued. A request that no longer resolves (its observable or module
+  is gone) is dropped, as in a pass of its own.
+- **A request whose module produced nothing** is dropped too. A dead worker leaves one behind when the
+  module, run again, has no answer. In a pass of its own its module turns the observable down and the
+  pass goes on to its end, because it may be the root's last, which handles the detections.
+
+What a module can count on is therefore not the interval it asked for. A due resume still waits for
+the module call in progress, for the other resumes of its root due in the same round, and, when no
+pass is running on its root, for a free worker.
+
 The resumed analysis stays `delayed` until its module has answered, so during
 the pass the tree alone says what is pending (`root.delayed` is true while
-`continue_analysis()` runs). The executor keeps it in
-`context.resuming_analysis` until it calls the module on it, and gate 5 (§8)
+`continue_analysis()` runs). The executor keeps its request in
+`context.resuming_request` until it calls the module on it, and gate 5 (§8)
 lets that one delayed analysis through. `AnalysisModule.analyze()` unmarks it
 when the call ends, by return or by exception, unless the module delayed it
 again. If the pinned work item ends without calling the module on it (the module
 no longer accepts the observable, the observable is excluded, a declared
 dependency defers it), `_release_unanswered_resume` unmarks it at the top of
-the next loop iteration and logs it at INFO: its row is deleted when the pass
-ends, so nothing would resume it. `AnalysisExecutor.execute()` does the same when
+the next loop iteration (right away, for a resume inside a running pass) and logs it at INFO:
+its row is deleted when the pass ends, so nothing would resume it. `AnalysisExecutor.execute()` does the same when
 the pass ends before the module was called on it (a cancel from shutdown or a lost
 lock, an `AnalysisTimeoutError`, an exception), before the root is saved.
 
@@ -922,7 +964,8 @@ Three places consult `root.delayed`:
 
 `_check_for_outstanding_work` (§13.1) additionally excludes the delayed row
 currently being processed (`AND id != %s`) so a resuming request does not see
-itself as outstanding work.
+itself as outstanding work. The rows of what the pass resumed itself are already deleted by then,
+unless the pass was cancelled. Then they are outstanding work, and nothing cleans up the root.
 
 ---
 
@@ -975,7 +1018,10 @@ The two cumulative limits measure `root.state["total_analysis_time_seconds"]`:
 this pass plus every earlier pass of the same logical analysis run — the initial
 `RootAnalysis` work item and the delayed-analysis resumptions that follow it. A
 new root work item (mode transition, disposition pass, analyst-requested
-analysis) starts the budget over. See §19.6.
+analysis) starts the budget over. So does a delayed request that takes over from
+an unfinished pass (§12.6), because it analyzes the whole tree, and a timeout would
+drop every analysis that is still delayed. Each takeover has the full limit, and
+nothing limits the total over repeated cancels or worker deaths. See §19.6.
 
 A module that runs a long, bounded step (a subprocess with a timeout) asks how
 much of this budget its current call has left with `self.time_left()`: the
@@ -1007,6 +1053,9 @@ round trip is honored: `AnalysisExecutor.execute` opens with
 `if not context.cancel_analysis_flag` and simply never enters the loop (§19.15).
 `_execute_post_analysis` still runs, exactly as it does for a cancel that lands
 mid-loop.
+
+A cancelled pass deletes its own row like any other, but not the rows of the delayed analyses it
+resumed (§10.2), and it saves the tree as unfinished (§12.6).
 
 Cancellation is cooperative — a module already inside `execute_analysis` runs to
 completion unless it polls `self.should_stop()` (true on an immediate shutdown or
@@ -1088,7 +1137,9 @@ What an error does:
   change), which retries it once more. Final analysis mode never retries, since the
   module cannot run `execute_analysis()` there, so a delayed analysis request's work
   item, which reaches the other observables only in final analysis mode, leaves the
-  failed analysis in place.
+  failed analysis in place. It does so too when it analyzes them all because the last pass did
+  not finish (§12.6). A delayed analysis that fails when it is resumed is not retried by
+  the work item that resumed it either, whether in a pass of its own or inside a running one (§10.2).
   Otherwise a failed analysis is final for that root, like any completed one.
 - **Delta.** The attribution log (`root.module_executions`) records the error
   with the analysis.
@@ -1167,6 +1218,14 @@ can never be attributed and the file would otherwise be immortal. The workload r
 was never deleted (the `finally` never ran), so the item is immediately
 re-claimable — and gate 8 (`is_analysis_failed`) skips the module that killed it.
 
+The dead pass's work stack is gone, and so is that of a cancelled pass (§12.2). Every save in the middle
+of a pass therefore puts `analysis_pass_running` in the `root.state` it writes
+(`AnalysisExecutor._save_running_pass`), and so does the save at the end of a cancelled pass. The one at
+the end of any other pass does not. A delayed analysis request that loads a root with that flag analyzes
+every observable after its own target, as a root work item always does. Otherwise what an answer saved
+before the death or the cancel had added to the tree would never be analyzed: its module does not answer
+again.
+
 At engine start `TrackingReader.recover_pending_failures` promotes any leftover
 `worker-*.json` that still names a module — never cleared by its owner, so
 unresolved by definition — discards the rest, and hands each pending record to a
@@ -1199,7 +1258,7 @@ analysis modes that do not write mid-pass (§19.7).
 `_check_for_outstanding_work(cursor, ctx)`:
 
 ```sql
-SELECT uuid FROM workload WHERE uuid = :root AND analysis_mode != :original_mode
+SELECT uuid FROM workload WHERE uuid = :root [AND analysis_mode != :original_mode]
 UNION SELECT uuid FROM locks WHERE uuid = :root AND lock_uuid != :my_lock
 LIMIT 1
 ```
@@ -1210,6 +1269,9 @@ SELECT uuid FROM delayed_analysis WHERE uuid = :root [AND id != :this_request]
 
 Both exclusions matter: our own workload row is still present (it is deleted in
 `Worker.execute`'s `finally`, after all of this) and our own lock is still held.
+A delayed analysis request has no workload row, so for it the mode is not excluded: a row in the
+root's own mode is a first pass whose worker died, which is run again after the delays it left that
+are due (§5.3), and still needs the root.
 
 The predicate gates three decisions — detections, cleanup, search indexing —
 and is evaluated **once per work item**. `_query_outstanding_work` opens the one
@@ -1392,6 +1454,7 @@ JSON document to `data.json.tmp` and `shutil.move`s it into place. It is called:
   applies the analysis mode's `root_save_frequency` policy (§16.2, §19.7). Unset
   (every detection mode by default) writes nothing here; `0` writes every time;
   `N` writes at most once every `N` seconds;
+- before and after the delayed analyses the pass resumes itself (§10.2), whatever the policy;
 - once at the end of `_execute_analysis`, on success *and* on failure — this is
   the unconditional boundary write that makes the policy above safe to defer;
 - again in `_convert_to_alert`;
@@ -1498,7 +1561,8 @@ per-mode `maximum_cumulative_analysis_warning_time`,
 `root_save_frequency` (each falls back to `global_settings`).
 
 `root_save_frequency` is how often the in-flight tree is written to disk *during*
-a pass (§19.7). Omitted/`null` never writes mid-pass — correct for detection modes,
+a pass (§19.7). Omitted/`null` never writes mid-pass, except before and after resuming a delayed
+analysis (§10.2) — correct for detection modes,
 where nobody is watching an individual root; `0` writes after every module
 invocation; `N` writes at most once every `N` seconds. The shipped config sets `5`
 on `correlation`, `dispositioned` and `event`, the modes an analyst may be looking

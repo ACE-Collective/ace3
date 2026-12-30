@@ -38,6 +38,7 @@ from saq.constants import (
 from saq.database.database_observable import upsert_observable
 from saq.database.model import (
     Alert,
+    DelayedAnalysis,
     ExternalRemediationCheck,
     Observable,
     ObservableMapping,
@@ -679,6 +680,20 @@ def workload_count(alert_uuid: str) -> int:
     db = get_db()
     db.expire_all()
     return db.query(Workload).filter(Workload.uuid == alert_uuid).count()
+
+
+def make_delayed_analysis_due(root_uuid: str) -> int:
+    """Makes every delayed analysis of the root due, in the order they would have come due, and returns how
+    many there are. A delay long enough not to be due inside the pass that asked for it, and then this, is
+    how a test gets a resume in a pass of its own."""
+    db = get_db()
+    db.expire_all()
+    requests = db.query(DelayedAnalysis).filter(DelayedAnalysis.uuid == root_uuid).all()
+    for request in requests:
+        request.delayed_until -= timedelta(days=1)
+
+    db.commit()
+    return len(requests)
 
 
 def insert_alert_with_detections(detections: list[dict], disposition: Union[str, None] = None):

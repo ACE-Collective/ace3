@@ -513,6 +513,44 @@ LIMIT 128""".format(
             seconds, 
         )
 
+    def get_due_delayed_analysis_requests(self, root: RootAnalysis) -> list[DelayedAnalysisRequest]:
+        """Returns the (unloaded) delayed analysis requests of root that are due, earliest first. The
+        caller holds the lock on root."""
+        with get_db_connection() as db:
+            c = db.cursor()
+            c.execute(
+                """
+SELECT
+    id, uuid, observable_uuid, analysis_module, delayed_until, storage_dir
+FROM
+    delayed_analysis
+WHERE
+    uuid = %s
+    AND node_id = %s
+    AND NOW() >= delayed_until
+ORDER BY
+    delayed_until ASC, id ASC
+""",
+                (root.uuid, get_global_runtime_settings().saq_node_id),
+            )
+            return [
+                DelayedAnalysisRequest(
+                    uuid, observable_uuid, analysis_module, delayed_until, storage_dir, database_id=_id
+                )
+                for _id, uuid, observable_uuid, analysis_module, delayed_until, storage_dir in c
+            ]
+
+    def delete_delayed_analysis_request(self, request: DelayedAnalysisRequest) -> None:
+        """Deletes the given delayed analysis request. Unlike clear_work_target, the lock is kept."""
+        with get_db_connection() as db:
+            execute_with_retry(
+                db,
+                db.cursor(),
+                "DELETE FROM delayed_analysis WHERE id = %s",
+                (request.database_id,),
+                commit=True,
+            )
+
     def clear_delayed_analysis_requests(self, root):
         """Clear all delayed analysis requests for the given RootAnalysis object."""
         return db_clear_delayed_analysis_requests(root)

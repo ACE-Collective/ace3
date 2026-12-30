@@ -39,6 +39,7 @@ from saq.constants import (
     EVENT_OBSERVABLE_ADDED,
     EVENT_RELATIONSHIP_ADDED,
     EVENT_TAG_ADDED,
+    STATE_ANALYSIS_PASS_RUNNING,
     STATE_ANALYSIS_START_TIME,
     STATE_POST_ANALYSIS_EXECUTED,
     STATE_PRE_ANALYSIS_EXECUTED,
@@ -55,6 +56,7 @@ from saq.crash_report import (
 from saq.database.model import Alert
 from saq.database.pool import get_db
 from saq.engine.configuration_manager import ConfigurationManager
+from saq.engine.delayed_analysis import DelayedAnalysisRequest
 from saq.engine.delayed_analysis_interface import DelayedAnalysisInterface
 from saq.engine.execution_context import EngineExecutionContext
 from saq.engine.errors import (
@@ -65,12 +67,18 @@ from saq.engine.errors import (
 from saq.engine.shutdown_interface import ShutdownInterface
 from saq.engine.tracking import TrackingWriter
 from saq.engine.work_stack import WorkStack, WorkTarget
+from saq.engine.workload_manager.interface import WorkloadManagerInterface
 from saq.filesystem.adapter import FileSystemAdapter
 from saq.modules.context import AnalysisModuleContext
 from saq.modules.interfaces import AnalysisModuleInterface
 from saq.network_semaphore.client import NetworkSemaphore
 from saq.svs.attribution import record_delta_sightings
 from saq.util import local_time
+
+
+# how often (in seconds) a pass looks for delayed analysis of its root that has come due. the
+# delayed_until column holds whole seconds, so looking more often would find nothing sooner
+DUE_ANALYSIS_CHECK_FREQUENCY = 1
 
 
 class ObservableExclusionResult(Enum):
@@ -193,6 +201,7 @@ class AnalysisExecutor:
         tracking_message_manager: TrackingWriter,
         single_threaded_mode=False,
         shutdown_interface: Optional[ShutdownInterface] = None,
+        workload_manager: Optional[WorkloadManagerInterface] = None,
     ):
         """
         Initialize the AnalysisExecutor.
@@ -207,6 +216,8 @@ class AnalysisExecutor:
                 self.controlled_shutdown. None (the default) means "nothing is
                 shutting down", which is what an executor built outside of a
                 Worker wants.
+            workload_manager: Where a pass finds the delayed analysis of its root that comes
+                due while it runs. None (the default) leaves each to a pass of its own.
         """
         self.configuration_manager = configuration_manager
         self.config = configuration_manager.config
@@ -214,6 +225,7 @@ class AnalysisExecutor:
         self.tracking_message_manager = tracking_message_manager
         self.single_threaded_mode = single_threaded_mode
         self.shutdown_interface = shutdown_interface
+        self.workload_manager = workload_manager
 
     def execute(self, context: EngineExecutionContext) -> None:
         """
@@ -271,6 +283,13 @@ class AnalysisExecutor:
         logging.getLogger().addHandler(logging_handler)
 
         try:
+            context.takes_over_unfinished_pass = context.root.state.pop(STATE_ANALYSIS_PASS_RUNNING, False)
+            if context.takes_over_unfinished_pass:
+                logging.info(
+                    "the last pass on %s did not finish: analyzing every observable again", context.root,
+                    extra={"root_uuid": context.root.uuid},
+                )
+
             # we keep track of the total amount of time we've spent analyzing this root (in
             # seconds) -- this is the baseline the cumulative warning/fail timeouts measure
             # against. the budget covers one logical analysis run: a RootAnalysis work item
@@ -278,8 +297,10 @@ class AnalysisExecutor:
             # analysis) starts a fresh budget, while a delayed analysis resumption continues
             # the budget the pass that requested the delay started. without the reset a
             # long lived alert would eventually accumulate past the fail time and every
-            # later pass would abort at the first module
-            if context.is_delayed_analysis:
+            # later pass would abort at the first module. a resumption that takes over from an
+            # unfinished pass has the whole tree to analyze, so it starts a fresh budget too: a
+            # timeout would drop every analysis that is still delayed
+            if context.is_delayed_analysis and not context.takes_over_unfinished_pass:
                 # setdefault rather than a plain read: a root saved before this key existed
                 # can still be resumed
                 context.root.state.setdefault(STATE_TOTAL_ANALYSIS_TIME_SECONDS, 0)
@@ -290,8 +311,7 @@ class AnalysisExecutor:
                 context.root.state[STATE_ANALYSIS_START_TIME] = local_time()
 
             # the delayed analysis this pass resumes stays delayed until its module is called on it
-            if context.delayed_analysis_request is not None:
-                context.resuming_analysis = context.delayed_analysis_request.analysis
+            context.resuming_request = context.delayed_analysis_request
 
             try:
                 # don't even start if we're already cancelled
@@ -304,6 +324,15 @@ class AnalysisExecutor:
             # do we NOT have any outstanding delayed analysis requests?
             if not context.root.delayed:
                 self._execute_post_analysis(context)
+
+            if context.cancel_analysis_flag:
+                # what was left on the stack is lost with it. the rows of the requests this pass finished
+                # stay, and bring the work item that takes over
+                context.root.state[STATE_ANALYSIS_PASS_RUNNING] = True
+            else:
+                # before the orchestrator looks for outstanding work, which these rows would be
+                for request in context.finished_requests.values():
+                    self._delete_due_request(context.root, request)
 
             # logging.info("completed analysis {} successfully".format(analysis_target))
 
@@ -429,12 +458,11 @@ class AnalysisExecutor:
         dropping it. Never raises: it runs on the path that aborts the root's analysis."""
         root = context.root
         try:
-            # the analysis this work item resumes is no longer marked delayed, and its module is not
+            # an analysis this work item resumed may no longer be marked delayed, and its module is not
             # called again for it unless it completed before the abort
-            resumed = context.delayed_analysis_request.analysis if context.delayed_analysis_request else None
             for observable in root.all_observables:
                 for analysis in observable.all_analysis:
-                    if not (analysis.delayed or (analysis is resumed and not analysis.completed)):
+                    if not (analysis.delayed or (context.is_resumed(analysis) and not analysis.completed)):
                         continue
 
                     try:
@@ -631,6 +659,18 @@ class AnalysisExecutor:
             )  # should be the only thing on the stack
             assert len(context.work_stack) == 0
             context.first_pass = False
+
+            # what the last pass still had to analyze is in the tree, but not on our stack
+            if context.takes_over_unfinished_pass:
+                for observable in context.root.all_observables:
+                    context.work_stack.append(observable)
+                    # a delayed request's work item does not retry what failed before it, and an answer that
+                    # is a failure is one too: a retry would delete it with everything it added
+                    context.retried_analysis.update(
+                        (observable.uuid, analysis.module_path)
+                        for analysis in observable.all_analysis if analysis.error is not None
+                    )
+
             return work_item
         else:
             return None
@@ -639,18 +679,19 @@ class AnalysisExecutor:
         """Unmarks the resumed analysis once the work item that resumed it has been processed, or
         the pass has ended (pass_ended: a cancel, a timeout, an error), without calling its module
         on it (the module no longer accepts the observable, the observable is excluded, the module
-        waits on a declared dependency). Its delayed_analysis row is deleted when this pass ends,
-        however it ends, so nothing else would."""
-        analysis = context.resuming_analysis
-        if analysis is None or (context.first_pass and not pass_ended):
+        waits on a declared dependency). Its delayed_analysis row is deleted by this pass, however
+        the pass ends, so nothing else would."""
+        request = context.resuming_request
+        if request is None or (context.first_pass and context.is_delayed_analysis and not pass_ended):
             return
 
-        context.resuming_analysis = None
-        if not analysis.delayed:
+        context.resuming_request = None
+        # False if the module ran again and produced nothing (DelayedAnalysisRequest.resolve)
+        analysis = request.analysis
+        if not analysis or not analysis.delayed:
             return
 
         analysis.delayed = False
-        request = context.delayed_analysis_request
         logging.info(
             f"resumed analysis {analysis} of {request.observable} was not continued by "
             f"{request.analysis_module}: it is no longer delayed",
@@ -660,6 +701,181 @@ class AnalysisExecutor:
                 "module_name": request.analysis_module.name,
             },
         )
+
+    def _resume_due_analysis(
+        self,
+        context: EngineExecutionContext,
+        start_time: datetime,
+        total_analysis_time_seconds: float,
+        stack_empty: bool = False,
+    ) -> bool:
+        """Resumes the delayed analyses of the root that have come due, between two module calls of
+        the pass that already holds its lock, so that each waits for about one module call rather
+        than for the rest of the pass and then a pass for each one due before it. Returns True if
+        it resumed any.
+
+        A module that delays by 0 seconds is always due, so an analysis this pass already resumed
+        is resumed again only while there is other work on the stack (or the pass would never end),
+        and only while such repeats have taken less than half of the pass (or the rest of the stack
+        would starve). Otherwise its request is left for the next check, or for a pass of its own."""
+        if self.workload_manager is None:
+            return False
+
+        # the request this work item was queued for goes first
+        if context.resuming_request is not None:
+            return False
+
+        # this runs after every module call, so everything up to here has to be cheap
+        now = time.monotonic()
+        if now < context.next_due_analysis_check and not stack_empty:
+            return False
+
+        context.next_due_analysis_check = now + DUE_ANALYSIS_CHECK_FREQUENCY
+        root = context.root
+        if not root.delayed:
+            return False
+
+        try:
+            due_requests = self.workload_manager.get_due_delayed_analysis_requests(root)
+        except Exception:
+            # the requests are still queued, so a later check or a pass of their own resumes them
+            logging.exception(
+                "unable to get the due delayed analysis of %s", root, extra={"root_uuid": root.uuid}
+            )
+            return False
+
+        resumed = False
+        saved = False
+        for request in due_requests:
+            if context.cancel_analysis_flag:
+                break
+
+            # the row of the request this work item was queued for is deleted with the work item, and
+            # the row of one this pass finished when the pass ends
+            pinned_request = context.delayed_analysis_request
+            if pinned_request is not None and request.database_id == pinned_request.database_id:
+                continue
+
+            if request.database_id in context.finished_requests:
+                continue
+
+            # nothing can resume a request that does not resolve (resolve() logged why), here or in
+            # a pass of its own, which drops it too
+            if not request.resolve(root, self.configuration_manager):
+                self._delete_due_request(root, request)
+                continue
+
+            # left by a worker that died: the module ran again since, and had no answer
+            if not request.analysis:
+                logging.info(
+                    "dropping %s: its module produced no analysis when it ran again", request,
+                    extra={
+                        "root_uuid": root.uuid,
+                        "observable_uuid": request.observable_uuid,
+                        "module_name": request.analysis_module_str,
+                    },
+                )
+                context.finished_requests[request.database_id] = request
+                continue
+
+            is_repeat = context.is_resumed(request.analysis)
+            if is_repeat and (
+                stack_empty
+                or context.repeat_resume_seconds * 2 > (datetime.now() - start_time).total_seconds()
+            ):
+                continue
+
+            resume_start = time.monotonic()
+            # everything the pass did is on disk before each resume, as it was when a resume had a pass of
+            # its own: if this one hangs, the worker is killed, and a module that took its result from
+            # the remote side cannot always take it twice. the module also gets the details of its
+            # analysis from disk
+            if not saved:
+                self._save_running_pass(context)
+                saved = True
+
+            if self._resume_in_pass(context, request, start_time, total_analysis_time_seconds):
+                self._save_running_pass(context)
+                if request.analysis.delayed:
+                    # its module delayed it again, so a new row brings the next work item, and this one would
+                    # bring it before that delay is over. only after the save: the other order would leave
+                    # an older tree on disk without the row that resumes it
+                    self._delete_due_request(root, request)
+                else:
+                    # the row stays while what the answer added is still to be analyzed: a cancelled pass
+                    # needs a work item that takes over
+                    context.finished_requests[request.database_id] = request
+
+                resumed = True
+
+            if is_repeat:
+                context.repeat_resume_seconds += time.monotonic() - resume_start
+
+        return resumed
+
+    def _delete_due_request(self, root: RootAnalysis, request: DelayedAnalysisRequest):
+        """Deletes the row of a request the running pass is done with."""
+        try:
+            self.workload_manager.delete_delayed_analysis_request(request)
+        except Exception:
+            # a request that stays queued is resumed once more: its module turns down an analysis it
+            # has completed, and polls one it delayed again a second time
+            logging.exception(
+                "unable to delete the resumed delayed analysis request %s", request,
+                extra={
+                    "root_uuid": root.uuid,
+                    "observable_uuid": request.observable_uuid,
+                    "module_name": request.analysis_module_str,
+                },
+            )
+
+    def _resume_in_pass(
+        self,
+        context: EngineExecutionContext,
+        request: DelayedAnalysisRequest,
+        start_time: datetime,
+        total_analysis_time_seconds: float,
+    ) -> bool:
+        """Calls the module of request on the analysis it delayed. Returns False if the pass was
+        cancelled before the module answered: the analysis is still delayed, and its request has to
+        stay queued."""
+        logging.info(
+            f"resuming {request.analysis} of {request.observable} by {request.analysis_module} inside the running pass",
+            extra={
+                "root_uuid": context.root.uuid,
+                "observable_uuid": request.observable.uuid,
+                "module_name": request.analysis_module.name,
+            },
+        )
+
+        # execute_final_analysis() cannot continue a delayed analysis, and final analysis starts
+        # over anyway once nothing is delayed
+        context.final_analysis_mode = False
+        context.resuming_request = request
+        context.resumed_in_pass.add(request.analysis.uuid)
+        work_item = WorkTarget(observable=request.observable, analysis_module=request.analysis_module)
+        if self._process_observable_exclusions(work_item) != ObservableExclusionResult.EXCLUDED:
+            self._execute_module_analysis(
+                context,
+                context.root,
+                work_item,
+                context.work_stack,
+                context.work_stack_buffer,
+                request.analysis_module,
+                start_time,
+                total_analysis_time_seconds,
+            )
+
+        analysis = request.analysis
+        delayed_again = context.resuming_request is None and analysis.delayed
+        if context.cancel_analysis_flag and not analysis.completed and not delayed_again:
+            # its module was not called, or stopped because of the cancel (AnalysisModule.should_stop)
+            context.resuming_request = None
+            analysis.delayed = True
+            return False
+
+        self._release_unanswered_resume(context)
+        return True
 
     def _get_completed_dependency_work_item(self, context: EngineExecutionContext) -> Optional[WorkTarget]:
         assert isinstance(context.root, RootAnalysis)
@@ -905,7 +1121,8 @@ class AnalysisExecutor:
     def _get_root_save_frequency(self, analysis_mode: str) -> Optional[int]:
         """Returns the mid-pass save policy for the given analysis mode.
 
-        None means "never write mid-pass, only at the boundaries of the pass". 0 means
+        None means "never write mid-pass, only at the boundaries of the pass" (and before and
+        after resuming delayed analysis inside it, see _resume_due_analysis). 0 means
         "write after every module invocation". N means "write at most once every N
         seconds".
         """
@@ -931,9 +1148,21 @@ class AnalysisExecutor:
         if frequency and (datetime.now() - context.last_root_save).total_seconds() < frequency:
             return False
 
-        root.save()
-        context.last_root_save = datetime.now()
+        self._save_running_pass(context)
         return True
+
+    def _save_running_pass(self, context: EngineExecutionContext):
+        """Writes the in-flight analysis tree to disk, marked as the tree of a pass that has not
+        finished: the work stack is not in it, so a work item that takes over from a dead worker has to
+        look at every observable again."""
+        state = context.root.state
+        state[STATE_ANALYSIS_PASS_RUNNING] = True
+        try:
+            context.root.save()
+        finally:
+            del state[STATE_ANALYSIS_PASS_RUNNING]
+
+        context.last_root_save = datetime.now()
 
     def _check_for_analysis_timeout(
         self,
@@ -978,9 +1207,12 @@ class AnalysisExecutor:
         persists would otherwise rerun the module on every pass until the cumulative
         analysis time ran out. The next work item on the root retries it again. Final
         analysis mode never retries: the module cannot run execute_analysis() there, so a
-        retry would delete the failed analysis and leave no analysis in its place."""
+        retry would delete the failed analysis and leave no analysis in its place. Nor does
+        a work item retry what failed when it resumed it: whether it could would depend on
+        what happened to be left on its stack."""
         return (
             context.final_analysis_mode
+            or context.is_resumed(analysis)
             or (observable.uuid, analysis.module_path) in context.retried_analysis
         )
 
@@ -1571,8 +1803,9 @@ class AnalysisExecutor:
             # incomplete analyses (e.g. two-phase modules like ObservableModifierAnalyzer)
             # into continue_analysis(), which they do not implement.
             is_resuming_delayed_module = (
-                context.delayed_analysis_request is not None
-                and work_item.analysis_module is context.delayed_analysis_request.analysis_module
+                work_item.analysis_module is not None
+                and isinstance(existing_analysis, Analysis)
+                and context.is_resumed(existing_analysis)
             )
 
             # Phase 3: cache-hit short-circuit. Skipped when resuming a
@@ -1641,7 +1874,7 @@ class AnalysisExecutor:
 
             # the module answers for the analysis this work item resumes now (AnalysisModule.analyze)
             if existing_analysis is not None and existing_analysis is context.resuming_analysis:
-                context.resuming_analysis = None
+                context.resuming_request = None
 
             # track the analysis module that is currently analyzing this work item
             self.tracking_message_manager.track_current_analysis_module(analysis_module, work_item.observable)
@@ -2065,6 +2298,12 @@ class AnalysisExecutor:
 
                         continue
 
+                    # the pass is about to end: what is due by now need not wait for one of its own
+                    elif self._resume_due_analysis(
+                        context, start_time, total_analysis_time_seconds, stack_empty=True
+                    ):
+                        continue
+
                     else:
                         logging.info(
                             "not entering final analysis mode for {} (delayed analysis waiting)".format(
@@ -2125,6 +2364,7 @@ class AnalysisExecutor:
                         start_time,
                         total_analysis_time_seconds,
                     )
+                    self._resume_due_analysis(context, start_time, total_analysis_time_seconds)
         finally:
             # square up the budget for this pass. the finally is load bearing: an
             # AnalysisTimeoutError and a cancelled analysis both leave the loop this way,

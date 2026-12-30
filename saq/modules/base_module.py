@@ -785,11 +785,15 @@ class AnalysisModule(FileWatcherMixin):
             # this can be the case if an analyst is forcing analysis of something
             if not observable.has_directive(DIRECTIVE_IGNORE_AUTOMATION_LIMITS):
                 # how many times have we already generated analysis with this module?
-                # a failed analysis being retried is replaced, so it does not count
+                # a failed analysis being retried is replaced, so it does not count, and neither does
+                # this observable's own delayed analysis: resuming it adds no analysis. only while it is
+                # delayed, so an analysis left incomplete some other way does not start its module again
                 current_analysis_count = len(
                     self.get_root().get_analysis_by_type(self.generated_analysis_type)
                 )
-                if isinstance(current_analysis, Analysis) and self.will_retry(current_analysis):
+                if isinstance(current_analysis, Analysis) and (
+                    current_analysis.delayed or self.will_retry(current_analysis)
+                ):
                     current_analysis_count -= 1
                 if current_analysis_count >= self.automation_limit:
                     logging.debug(

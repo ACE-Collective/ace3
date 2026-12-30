@@ -315,6 +315,19 @@ class MemoryWorkloadManager(WorkloadManagerInterface):
         logging.info(f"added delayed analysis request for {root.uuid} observable {observable.uuid} module {analysis_module} at {next_analysis}")
         return True
 
+    def get_due_delayed_analysis_requests(self, root: RootAnalysis) -> list[DelayedAnalysisRequest]:
+        """Returns the (unloaded) delayed analysis requests of root that are due, earliest first. The
+        caller holds the lock on root."""
+        now = datetime.now()
+        return sorted(
+            (r for r in self._delayed_analysis_items.values() if r.uuid == root.uuid and r.next_analysis <= now),
+            key=lambda r: r.next_analysis,
+        )
+
+    def delete_delayed_analysis_request(self, request: DelayedAnalysisRequest) -> None:
+        """Deletes the given delayed analysis request. Unlike clear_work_target, the lock is kept."""
+        self._delayed_analysis_items.pop(request.database_id, None)
+
     def clear_delayed_analysis_requests(self, root):
         """Clear all delayed analysis requests for the given RootAnalysis object."""
         to_remove = []

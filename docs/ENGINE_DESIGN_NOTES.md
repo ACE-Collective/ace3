@@ -397,7 +397,8 @@ double count:
 (`executor.py:431`) now seeds on `context.is_delayed_analysis`: a
 `DelayedAnalysisRequest` resumption continues the budget the pass that requested
 the delay started (`setdefault`, so a root saved before the key existed still
-resumes), while a `RootAnalysis` work item assigns `0` and starts over.
+resumes), while a `RootAnalysis` work item assigns `0` and starts over. So does a
+request that takes over from an unfinished pass (`docs/ENGINE.md` §12.1, #1450).
 
 Lifetime accumulation was considered and rejected. The same root re-enters the
 engine as a `RootAnalysis` work item on every mode transition, every disposition

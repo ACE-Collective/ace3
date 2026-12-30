@@ -37,7 +37,7 @@ from saq.observables.file import FileObservable
 from saq.util.maintenance import cleanup_alerts
 from saq.util.time import parse_event_time
 from saq.util.uuid import get_storage_dir, workload_storage_dir
-from tests.saq.helpers import create_root_analysis, create_test_orchestrator, log_count, person, search_log, search_log_condition, search_log_regex, track_io, wait_for_log_count, wait_for_process
+from tests.saq.helpers import create_root_analysis, create_test_orchestrator, log_count, make_delayed_analysis_due, person, search_log, search_log_condition, search_log_regex, track_io, wait_for_log_count, wait_for_process
 
 @pytest.mark.system
 def test_signal_TERM():
@@ -613,13 +613,15 @@ def test_resume_pass_ended_before_its_module_ran(root_analysis, monkeypatch, met
     # the pass's delayed_analysis row is deleted however it ends, so the saved analysis must
     # not stay delayed, or the root never finishes (no final analysis, no post-analysis)
     _interrupt_resume_pass(monkeypatch, method, interrupt)
-    observable = root_analysis.add_observable_by_spec(F_TEST, '0:00|0:01')
+    observable = root_analysis.add_observable_by_spec(F_TEST, '5:00|10:00')
     root_analysis.analysis_mode = "test_groups"
     root_analysis.save()
     root_analysis.schedule()
 
     engine = Engine()
     engine.configuration_manager.enable_module('test_delayed_analysis')
+    engine.start_single_threaded(execution_mode=EngineExecutionMode.SINGLE_SHOT)
+    assert make_delayed_analysis_due(root_analysis.uuid) == 1
     engine.start_single_threaded(execution_mode=EngineExecutionMode.UNTIL_COMPLETE)
 
     root_analysis = load_root(get_storage_dir(root_analysis.uuid))
@@ -753,7 +755,7 @@ def test_delayed_analysis_io_count():
 
     root = create_root_analysis(analysis_mode='test_groups')
     root.initialize_storage()
-    observable = root.add_observable_by_spec(F_TEST, '0:00|0:01')
+    observable = root.add_observable_by_spec(F_TEST, '5:00|10:00')
     root.save() 
     root.schedule()
 
@@ -762,6 +764,8 @@ def test_delayed_analysis_io_count():
 
     engine = Engine()
     engine.configuration_manager.enable_module('test_delayed_analysis')
+    engine.start_single_threaded(execution_mode=EngineExecutionMode.SINGLE_SHOT)
+    assert make_delayed_analysis_due(root.uuid) == 1
     engine.start_single_threaded(execution_mode=EngineExecutionMode.UNTIL_COMPLETE)
 
     # the root is loaded twice, once for each request, and the second time the details of the
@@ -947,7 +951,7 @@ def test_delayed_analysis_recovery():
     root_uuid = str(uuid.uuid4())
     root = create_root_analysis(uuid=root_uuid, analysis_mode='test_groups', storage_dir=get_storage_dir(root_uuid))
     root.initialize_storage()
-    observable = root.add_observable_by_spec(F_TEST, '0:00|0:05')
+    observable = root.add_observable_by_spec(F_TEST, '5:00|10:00')
     root.save()
     root.schedule()
 
@@ -955,15 +959,13 @@ def test_delayed_analysis_recovery():
     engine.configuration_manager.enable_module('test_delayed_analysis', "test_groups")
     engine.start_single_threaded(execution_mode=EngineExecutionMode.SINGLE_SHOT)
 
-    # wait until we see the delay in the queue
-    #assert log_count('queue sizes workload 0 delayed 1') == 1
-
     # we should have one delayed analysis still in the queue
     assert get_db().query(DelayedAnalysis.id).count() == 1
     # and nothing in the workload queue
     assert get_db().query(Workload.id).count() == 0
 
-    # start another engine back up
+    # start another engine back up, once the delay is over
+    assert make_delayed_analysis_due(root.uuid) == 1
     engine = Engine()
     engine.configuration_manager.enable_module('test_delayed_analysis', "test_groups")
     engine.start_single_threaded(execution_mode=EngineExecutionMode.UNTIL_COMPLETE)
@@ -2676,12 +2678,15 @@ def test_cleanup_with_delayed_analysis():
     get_config().get_analysis_mode_config("test_groups").cleanup = True
     root = create_root_analysis(analysis_mode='test_groups')
     root.initialize_storage()
-    observable = root.add_observable_by_spec(F_TEST, '00:00|00:01')
+    observable = root.add_observable_by_spec(F_TEST, '5:00|10:00')
     root.save()
     root.schedule()
 
     engine = Engine()
     engine.configuration_manager.enable_module('test_delayed_analysis', "test_groups")
+    engine.start_single_threaded(execution_mode=EngineExecutionMode.SINGLE_SHOT)
+    assert os.path.isdir(root.storage_dir)
+    assert make_delayed_analysis_due(root.uuid) == 1
     engine.start_single_threaded(execution_mode=EngineExecutionMode.UNTIL_COMPLETE)
 
     assert not os.path.isdir(root.storage_dir)
@@ -3829,6 +3834,47 @@ def test_module_instance():
     assert isinstance(analysis_instance_2, Analysis)
     assert analysis_instance_2.load_details()
     assert analysis_instance_2.details == {'sql': 'SELECT * FROM thatonething'}
+
+@pytest.mark.integration
+def test_delayed_analysis_is_continued_at_the_automation_limit(root_analysis):
+    # the analysis being resumed is already on the root: continuing it adds nothing to the count
+    get_analysis_module_config('test_delayed_analysis').automation_limit = 1
+
+    observable = root_analysis.add_observable_by_spec(F_TEST, '0:00|0:10')
+    root_analysis.analysis_mode = "test_groups"
+    root_analysis.save()
+    root_analysis.schedule()
+
+    engine = Engine()
+    engine.configuration_manager.enable_module('test_delayed_analysis')
+    engine.start_single_threaded(execution_mode=EngineExecutionMode.UNTIL_COMPLETE)
+
+    root_analysis = load_root(get_storage_dir(root_analysis.uuid))
+    analysis = root_analysis.get_observable(observable.uuid).get_and_load_analysis(DelayedAnalysisTestAnalysis)
+    assert analysis.delayed_request
+    assert analysis.request_count == 2
+    assert analysis.completed
+    assert log_count("was not continued") == 0
+
+@pytest.mark.integration
+def test_delayed_analysis_at_the_automation_limit_refuses_a_new_observable(root_analysis):
+    get_analysis_module_config('test_delayed_analysis').automation_limit = 1
+
+    root_analysis.add_observable_by_spec(F_TEST, '0:00|0:10')
+    root_analysis.add_observable_by_spec(F_TEST, '0:00|0:20')
+    root_analysis.analysis_mode = "test_groups"
+    root_analysis.save()
+    root_analysis.schedule()
+
+    engine = Engine()
+    engine.configuration_manager.enable_module('test_delayed_analysis')
+    engine.start_single_threaded(execution_mode=EngineExecutionMode.UNTIL_COMPLETE)
+
+    root_analysis = load_root(get_storage_dir(root_analysis.uuid))
+    (analysis,) = root_analysis.get_analysis_by_type(DelayedAnalysisTestAnalysis)
+    analysis.load_details()
+    assert analysis.request_count == 2
+    assert analysis.completed
 
 @pytest.mark.integration
 def test_automation_limit():

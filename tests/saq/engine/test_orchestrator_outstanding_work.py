@@ -19,6 +19,7 @@
 
 import os
 import uuid
+from datetime import datetime
 
 import pytest
 from unittest.mock import patch
@@ -31,6 +32,7 @@ from saq.database.util.alert import ALERT, get_alert_by_uuid
 from saq.database.util.locking import acquire_lock, release_lock
 from saq.engine.analysis_orchestrator import AnalysisOrchestrator
 from saq.engine.core import Engine
+from saq.engine.delayed_analysis import DelayedAnalysisRequest
 from saq.engine.enums import EngineExecutionMode
 from saq.engine.execution_context import EngineExecutionContext
 from saq.util.uuid import get_storage_dir, workload_storage_dir
@@ -88,6 +90,21 @@ def test_outstanding_work_queried_once_per_pass(tmp_path, monkeypatch):
     # and the single answer (no outstanding work) still drove both consumers
     assert not os.path.isdir(context.root.storage_dir)
     assert context.search_index_requested is True
+
+@pytest.mark.integration
+@pytest.mark.parametrize("own_pass_of_a_request", [True, False])
+def test_a_workload_row_in_the_same_mode_is_other_work_for_a_delayed_analysis_request(tmp_path, own_pass_of_a_request):
+    """a root work item's own row is still in the workload, but a delayed analysis request has none: the
+    row it sees is a first pass that has to be run again because its worker died"""
+    context = _make_context(tmp_path)
+    context.root.schedule()
+    if own_pass_of_a_request:
+        request = DelayedAnalysisRequest(
+            context.root.uuid, str(uuid.uuid4()), "basic_test", datetime.now(), context.root.storage_dir, database_id=1)
+        request.root = context.root
+        context = EngineExecutionContext(request)
+
+    assert create_test_orchestrator()._query_outstanding_work(context) is own_pass_of_a_request
 
 @pytest.mark.integration
 def test_inconsistent_answers_do_not_delete_an_unalerted_root(tmp_path, monkeypatch):

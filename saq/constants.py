@@ -1042,13 +1042,20 @@ STATE_POST_ANALYSIS_EXECUTED = "post_analysis_executed"
 STATE_ANALYST_REQUESTED_ANALYSIS = "analyst_requested_analysis"
 
 # engine state holding the cumulative analysis time budget for one logical analysis run,
-# in seconds. seeded (reset) when a RootAnalysis work item starts a pass and carried
-# forward across the delayed analysis resumptions that follow it. this is the baseline
-# the cumulative warning/fail timeouts measure against.
+# in seconds. seeded (reset) when a RootAnalysis work item starts a pass, or a delayed
+# analysis request takes over from an unfinished one (STATE_ANALYSIS_PASS_RUNNING), and
+# carried forward across the delayed analysis resumptions that follow it. this is the
+# baseline the cumulative warning/fail timeouts measure against.
 STATE_TOTAL_ANALYSIS_TIME_SECONDS = "total_analysis_time_seconds"
 
 # engine state holding when the current logical analysis run started
 STATE_ANALYSIS_START_TIME = "analysis_start_time"
+
+# engine state flag of a tree whose pass has not finished: every write in the middle of a pass has it, and
+# the one at its end only if the pass was cancelled. a work item that loads it takes over from a worker that
+# died or a pass that was cancelled. their work stack is gone, so there may be observables that nothing has
+# analyzed
+STATE_ANALYSIS_PASS_RUNNING = "analysis_pass_running"
 
 # storage constants
 BUCKET_ACE3 = "ace3"

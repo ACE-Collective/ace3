@@ -321,7 +321,15 @@ def test_accepts_automation_limit(root):
     module = _module(root, automation_limit=1)
 
     assert module.accepts(second)
-    module.create_analysis(first)
+    analysis = module.create_analysis(first)
+    assert not module.accepts(second)
+
+    # an analysis left incomplete still counts, so its module is not started again on an old alert at the
+    # limit. while it is delayed its module is only continued, which adds no analysis
+    analysis.completed = False
+    assert not module.accepts(first)
+    analysis.delayed = True
+    assert module.accepts(first)
     assert not module.accepts(second)
 
     # an analyst forcing the analysis is not held to the limit
